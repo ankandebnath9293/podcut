@@ -56,3 +56,12 @@ jobs:
           path: build/PodCut.zip
           retention-days: 1
           compression-level: 0
+
+  publish:
+    needs: mac-app
+    uses: ./.github/workflows/publish.yml
+    with:
+      run_id: ${{ github.run_id }}
+    permissions:
+      contents: write
+      actions: read

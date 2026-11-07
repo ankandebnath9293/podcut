@@ -1,0 +1,34 @@
+name: publish
+# Copies a finished build's PodCut.zip into the single "latest" release (one asset, replaced each time).
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: build run id
+        required: true
+  workflow_call:
+    inputs:
+      run_id:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PodCut
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload to the "latest" release
+        run: |
+          gh release view latest -R ${{ github.repository }} >/dev/null 2>&1 || \
+            gh release create latest -R ${{ github.repository }} --title "Latest build" --notes "Built by CI" --prerelease
+          gh release upload latest PodCut.zip -R ${{ github.repository }} --clobber
