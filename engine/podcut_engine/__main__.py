@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import signal
 import sys
 import traceback
 
@@ -12,7 +13,20 @@ def emit(event, **kw):
     sys.stdout.flush()
 
 
+def _on_term(signum, frame):
+    """App pressed Stop or quit: don't leave ffmpeg running on the drive."""
+    from . import media
+    for p in list(media.ACTIVE):
+        try:
+            p.kill()
+        except Exception:
+            pass
+    emit("error", message="Stopped.", fatal=True)
+    os._exit(143)
+
+
 def main(argv=None):
+    signal.signal(signal.SIGTERM, _on_term)
     ap = argparse.ArgumentParser(prog="podcut-engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("probe")

@@ -11,6 +11,7 @@ from fractions import Fraction
 import numpy as np
 
 AUDIO_SR = 16000  # analysis rate; exports always point at the original files
+ACTIVE = set()  # running ffmpeg processes, killed if the app stops the engine
 
 
 class MediaError(Exception):
@@ -134,6 +135,7 @@ def extract(path, audio_out, info, frames_fps=0.0, frame_w=640, channel="mix", t
     log = open(os.devnull if not audio_out else audio_out + ".log", "w")
     pre = (lambda: os.nice(nice)) if nice and hasattr(os, "nice") else None
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE if want_frames else subprocess.DEVNULL, stderr=log, preexec_fn=pre)
+    ACTIVE.add(p)
     try:
         dur = info.get("duration") or 1
         if want_frames:
@@ -154,6 +156,7 @@ def extract(path, audio_out, info, frames_fps=0.0, frame_w=640, channel="mix", t
         p.wait()
         raise
     finally:
+        ACTIVE.discard(p)
         log.close()
     if rc != 0:
         msg = open(audio_out + ".log").read()[-400:] if audio_out and os.path.exists(audio_out + ".log") else ""
