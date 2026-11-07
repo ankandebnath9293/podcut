@@ -47,8 +47,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 echo "== Python runtime"
-PY_URL="$(gh api repos/astral-sh/python-build-standalone/releases/latest --jq '.assets[].browser_download_url' \
-  | grep -E 'cpython-3\.12\.[0-9]+\+[0-9]+-aarch64-apple-darwin-install_only\.tar\.gz$' | head -1)"
+REL_ID="$(gh api repos/astral-sh/python-build-standalone/releases/latest --jq '.id')"
+gh api --paginate "repos/astral-sh/python-build-standalone/releases/$REL_ID/assets?per_page=100" \
+  --jq '.[].browser_download_url' > "$OUT/py_assets.txt"
+PY_URL="$(grep -E 'cpython-3\.12\.[0-9]+\+[0-9]+-aarch64-apple-darwin-install_only\.tar\.gz$' "$OUT/py_assets.txt" | head -1 || true)"
+if [ -z "$PY_URL" ]; then
+  echo "No CPython 3.12 arm64 build found; sample of assets:"; grep aarch64-apple-darwin "$OUT/py_assets.txt" | head -20
+  exit 1
+fi
 echo "$PY_URL"
 curl -fsSL "$PY_URL" -o "$OUT/python.tar.gz"
 tar -xzf "$OUT/python.tar.gz" -C "$RES/engine"   # creates engine/python
