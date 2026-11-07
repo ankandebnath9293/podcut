@@ -50,7 +50,7 @@ echo "== Python runtime"
 REL_ID="$(gh api repos/astral-sh/python-build-standalone/releases/latest --jq '.id')"
 gh api --paginate "repos/astral-sh/python-build-standalone/releases/$REL_ID/assets?per_page=100" \
   --jq '.[].browser_download_url' > "$OUT/py_assets.txt"
-PY_URL="$(grep -E 'cpython-3\.12\.[0-9]+\+[0-9]+-aarch64-apple-darwin-install_only\.tar\.gz$' "$OUT/py_assets.txt" | head -1 || true)"
+PY_URL="$(grep -E 'cpython-3\.12\.[0-9]+(\+|%2B)[0-9]+-aarch64-apple-darwin-install_only\.tar\.gz$' "$OUT/py_assets.txt" | head -1 || true)"
 if [ -z "$PY_URL" ]; then
   echo "No CPython 3.12 arm64 build found; sample of assets:"; grep aarch64-apple-darwin "$OUT/py_assets.txt" | head -20
   exit 1
