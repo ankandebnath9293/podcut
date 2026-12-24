@@ -78,16 +78,16 @@ echo "== ffmpeg"
 # 33 ms. Change the version only together with a green test run on macOS.
 FFMPEG_BUILD="1789931890_9.0.2"
 fetch_tool() {
-  local name="$1" bin
+  local name="$1" sha="$2" bin
   curl -fsSL --retry 3 "https://ffmpeg.martin-riedl.de/download/macos/arm64/${FFMPEG_BUILD}/${name}.zip" -o "$OUT/$name.zip"
-  shasum -a 256 "$OUT/$name.zip"
+  echo "$sha  $OUT/$name.zip" | shasum -a 256 -c -
   unzip -o -q "$OUT/$name.zip" -d "$OUT/$name-x"
   bin="$(find "$OUT/$name-x" -type f -name "$name" | head -1)"
   if [ -z "$bin" ] || ! file "$bin" | grep -q "arm64"; then echo "No arm64 $name in the download" >&2; return 1; fi
   cp "$bin" "$RES/bin/$name" && chmod +x "$RES/bin/$name"
 }
-fetch_tool ffmpeg
-fetch_tool ffprobe
+fetch_tool ffmpeg c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924
+fetch_tool ffprobe fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6
 "$RES/bin/ffmpeg" -hide_banner -version | head -1
 "$RES/bin/ffmpeg" -hide_banner -encoders 2>/dev/null | grep -E "h264_videotoolbox|libx264" || true
 
