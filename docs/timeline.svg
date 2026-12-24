@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" role="img" aria-label="PodCut engine output: who is speaking on each mic, the silences removed, and the camera chosen" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="1200" height="430" rx="24" fill="#1D1B20"/>
+<text x="32" y="42" fill="#E6E0E9" font-size="20" font-weight="700">What PodCut decides, second by second</text>
+<text x="32" y="66" fill="#CAC4D0" font-size="14">Real engine output: first 2 minutes of the synthetic 3-person test episode (Guest 2 has no camera of their own)</text>
+<rect x="191.2" y="92" width="12.9" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="289.7" y="92" width="16.6" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="361.8" y="92" width="3.4" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="402.8" y="92" width="16.6" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="491.7" y="92" width="7.6" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="538.0" y="92" width="5.1" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="628.6" y="92" width="12.6" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="744.2" y="92" width="16.8" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="804.5" y="92" width="4.2" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="840.2" y="92" width="7.6" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="960.5" y="92" width="26.4" height="230" fill="#F2B8B5" opacity=".16"/>
+<rect x="1084.5" y="92" width="14.3" height="230" fill="#F2B8B5" opacity=".16"/>
+<text x="32" y="127" fill="#E6E0E9" font-size="14">Host mic</text>
+<rect x="150" y="121" width="1010" height="1" fill="#49454F"/>
+<rect x="152.5" y="106" width="36.6" height="30" rx="5" fill="#D0BCFF"/>
+<rect x="367.4" y="106" width="33.2" height="30" rx="5" fill="#D0BCFF"/>
+<rect x="545.4" y="106" width="81.4" height="30" rx="5" fill="#D0BCFF"/>
+<rect x="768.6" y="106" width="1.5" height="30" rx="5" fill="#D0BCFF"/>
+<rect x="879.6" y="106" width="1.6" height="30" rx="5" fill="#D0BCFF"/>
+<rect x="989.4" y="106" width="93.4" height="30" rx="5" fill="#D0BCFF"/>
+<text x="32" y="179" fill="#E6E0E9" font-size="14">Guest 1 mic</text>
+<rect x="150" y="173" width="1010" height="1" fill="#49454F"/>
+<rect x="177.9" y="158" width="1.5" height="30" rx="5" fill="#80D8C8"/>
+<rect x="206.6" y="158" width="80.9" height="30" rx="5" fill="#80D8C8"/>
+<rect x="421.8" y="158" width="67.7" height="30" rx="5" fill="#80D8C8"/>
+<rect x="560.6" y="158" width="2.1" height="30" rx="5" fill="#80D8C8"/>
+<rect x="610.8" y="158" width="2.3" height="30" rx="5" fill="#80D8C8"/>
+<rect x="643.4" y="158" width="98.5" height="30" rx="5" fill="#80D8C8"/>
+<rect x="768.6" y="158" width="1.5" height="30" rx="5" fill="#80D8C8"/>
+<rect x="810.6" y="158" width="27.6" height="30" rx="5" fill="#80D8C8"/>
+<rect x="879.6" y="158" width="1.6" height="30" rx="5" fill="#80D8C8"/>
+<rect x="945.5" y="158" width="4.2" height="30" rx="5" fill="#80D8C8"/>
+<rect x="1100.7" y="158" width="59.3" height="30" rx="5" fill="#80D8C8"/>
+<text x="32" y="231" fill="#E6E0E9" font-size="14">Guest 2 mic</text>
+<rect x="150" y="225" width="1010" height="1" fill="#49454F"/>
+<rect x="308.3" y="210" width="51.8" height="30" rx="5" fill="#8FB8FF"/>
+<rect x="501.6" y="210" width="34.6" height="30" rx="5" fill="#8FB8FF"/>
+<rect x="763.1" y="210" width="39.3" height="30" rx="5" fill="#8FB8FF"/>
+<rect x="849.9" y="210" width="108.4" height="30" rx="5" fill="#8FB8FF"/>
+<text x="32" y="294" fill="#E6E0E9" font-size="14" font-weight="700">Camera cut</text>
+<rect x="150.0" y="264" width="40.2" height="50" rx="4" fill="#FFB77C"/>
+<text x="157.0" y="294" fill="#1D1B20" font-size="13" font-weight="700">Wide</text>
+<rect x="204.1" y="264" width="1.0" height="50" rx="4" fill="#FFB77C"/>
+<rect x="205.0" y="264" width="83.7" height="50" rx="4" fill="#80D8C8"/>
+<text x="212.0" y="294" fill="#1D1B20" font-size="13" font-weight="700">Guest 1</text>
+<rect x="306.3" y="264" width="1.0" height="50" rx="4" fill="#80D8C8"/>
+<rect x="306.6" y="264" width="54.3" height="50" rx="4" fill="#FFB77C"/>
+<text x="313.6" y="294" fill="#1D1B20" font-size="13" font-weight="700">Wide</text>
+<rect x="365.2" y="264" width="1.0" height="50" rx="4" fill="#FFB77C"/>
+<rect x="365.5" y="264" width="36.3" height="50" rx="4" fill="#D0BCFF"/>
+<rect x="419.3" y="264" width="1.0" height="50" rx="4" fill="#D0BCFF"/>
+<rect x="419.9" y="264" width="70.5" height="50" rx="4" fill="#80D8C8"/>
+<text x="426.9" y="294" fill="#1D1B20" font-size="13" font-weight="700">Guest 1</text>
+<rect x="491.4" y="264" width="1.0" height="50" rx="4" fill="#FFB77C"/>
+<rect x="499.3" y="264" width="37.7" height="50" rx="4" fill="#FFB77C"/>
+<rect x="543.1" y="264" width="1.0" height="50" rx="4" fill="#FFB77C"/>
+<rect x="543.6" y="264" width="84.0" height="50" rx="4" fill="#D0BCFF"/>
+<text x="550.6" y="294" fill="#1D1B20" font-size="13" font-weight="700">Host</text>
+<rect x="641.3" y="264" width="1.0" height="50" rx="4" fill="#D0BCFF"/>
+<rect x="641.3" y="264" width="101.7" height="50" rx="4" fill="#80D8C8"/>
+<text x="648.3" y="294" fill="#1D1B20" font-size="13" font-weight="700">Guest 1</text>
+<rect x="743.9" y="264" width="1.0" height="50" rx="4" fill="#FFB77C"/>
+<rect x="761.0" y="264" width="42.5" height="50" rx="4" fill="#FFB77C"/>
+<text x="768.0" y="294" fill="#1D1B20" font-size="13" font-weight="700">Wide</text>
+<rect x="808.7" y="264" width="1.0" height="50" rx="4" fill="#FFB77C"/>
+<rect x="808.7" y="264" width="30.1" height="50" rx="4" fill="#80D8C8"/>
+<rect x="839.9" y="264" width="1.0" height="50" rx="4" fill="#FFB77C"/>
+<rect x="847.7" y="264" width="111.8" height="50" rx="4" fill="#FFB77C"/>
+<text x="854.7" y="294" fill="#1D1B20" font-size="13" font-weight="700">Wide</text>
+<rect x="986.9" y="264" width="1.0" height="50" rx="4" fill="#FFB77C"/>
+<rect x="987.5" y="264" width="95.8" height="50" rx="4" fill="#D0BCFF"/>
+<text x="994.5" y="294" fill="#1D1B20" font-size="13" font-weight="700">Host</text>
+<rect x="1084.3" y="264" width="1.0" height="50" rx="4" fill="#80D8C8"/>
+<rect x="1098.8" y="264" width="60.2" height="50" rx="4" fill="#80D8C8"/>
+<text x="32" y="352" fill="#CAC4D0" font-size="13">Time</text>
+<text x="150.0" y="352" fill="#CAC4D0" font-size="13" text-anchor="start">0:00</text>
+<text x="318.3" y="352" fill="#CAC4D0" font-size="13" text-anchor="middle">0:20</text>
+<text x="486.7" y="352" fill="#CAC4D0" font-size="13" text-anchor="middle">0:40</text>
+<text x="655.0" y="352" fill="#CAC4D0" font-size="13" text-anchor="middle">1:00</text>
+<text x="823.3" y="352" fill="#CAC4D0" font-size="13" text-anchor="middle">1:20</text>
+<text x="991.7" y="352" fill="#CAC4D0" font-size="13" text-anchor="middle">1:40</text>
+<text x="1160.0" y="352" fill="#CAC4D0" font-size="13" text-anchor="end">2:00</text>
+<rect x="150" y="392" width="16" height="16" rx="3" fill="#F2B8B5" opacity=".35"/><text x="174" y="405" fill="#CAC4D0" font-size="13">Silence removed</text>
+<rect x="300" y="392" width="16" height="16" rx="3" fill="#FFB77C"/><text x="324" y="405" fill="#CAC4D0" font-size="13">Wide shot: the opening, quick exchanges, or a speaker without a camera</text></svg>
