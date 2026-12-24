@@ -53,6 +53,7 @@ Each person's mic + their solo camera, plus shared angles (two-shot / wide) go i
   - Shots snap to silence joins (`director.snap_to_joins`); Shorts and their XML are laid out in whole sequence frames.
   - `result.json` has `clock` (which analysis its times belong to) and `export` (safe copies and mono mics, reused by Shorts). `build()` moves `shorts.json` to the new cut.
   - New Swift fields on `Project` must be optional, or old project files stop decoding.
+  - `build_app.sh` pins ffmpeg 9.0.2 and the Python packages. ffmpeg 9.1 shifts MP3 timing by 529 samples; before moving to it, find out which version matches Premiere.
 - To check on real footage: mixed-resolution scaling in Premiere and Resolve, memory during "Reading audio and frames" on a long show, stereo mics left on Both (the XML places channel 1 only).
 - Next: tune angle choice and bad-moment detection from real-footage feedback.
 - Then: local private transcript (Bangla Whisper large + word aligner, MLX) with on-demand model downloads and a Models section in Settings; Bangla filler and retake removal with a local 8–12B LLM; in-app preview and shot override; Premiere UXP panel with true multicam sequences; optional Premiere proxies; captions burned with correct Bangla conjuncts.

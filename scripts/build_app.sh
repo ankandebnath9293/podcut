@@ -60,7 +60,7 @@ curl -fsSL "$PY_URL" -o "$OUT/python.tar.gz"
 tar -xzf "$OUT/python.tar.gz" -C "$RES/engine"   # creates engine/python
 PY="$RES/engine/python/bin/python3"
 "$PY" -m pip install --quiet --no-cache-dir --only-binary=:all: \
-  numpy psutil pyobjc-core pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-Vision
+  numpy==2.5.4 psutil==7.2.2 pyobjc-core==13.0 pyobjc-framework-Cocoa==13.0 pyobjc-framework-Quartz==13.0 pyobjc-framework-Vision==13.0
 # slim it down: no GUI toolkits, tests or caches
 rm -rf "$RES/engine/python/lib/python3.12/test" "$RES/engine/python/lib/python3.12/idlelib" \
        "$RES/engine/python/lib/python3.12/tkinter" "$RES/engine/python/lib/python3.12/turtledemo" \
@@ -74,21 +74,17 @@ cp -R "$ROOT/engine/podcut_engine" "$RES/engine/app/"
 find "$RES/engine/app" -name "__pycache__" -type d -prune -exec rm -rf {} +
 
 echo "== ffmpeg"
+# Pinned on purpose: ffmpeg 9.1 times MP3 files 529 samples differently from 9.0.2, which moved MP3 mics by up to
+# 33 ms. Change the version only together with a green test run on macOS.
+FFMPEG_BUILD="1789931890_9.0.2"
 fetch_tool() {
-  local name="$1"
-  for url in "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/${name}.zip" \
-             "https://www.osxexperts.net/${name}71arm.zip" "https://www.osxexperts.net/${name}7arm.zip"; do
-    if curl -fsSL "$url" -o "$OUT/$name.zip" && unzip -o -q "$OUT/$name.zip" -d "$OUT/$name-x"; then
-      local bin
-      bin="$(find "$OUT/$name-x" -type f -name "$name" | head -1)"
-      if [ -n "$bin" ] && file "$bin" | grep -q "arm64"; then
-        cp "$bin" "$RES/bin/$name" && chmod +x "$RES/bin/$name" && echo "$name from $url" && return 0
-      fi
-    fi
-    rm -rf "$OUT/$name-x" "$OUT/$name.zip"
-  done
-  echo "Could not download $name" >&2
-  return 1
+  local name="$1" bin
+  curl -fsSL --retry 3 "https://ffmpeg.martin-riedl.de/download/macos/arm64/${FFMPEG_BUILD}/${name}.zip" -o "$OUT/$name.zip"
+  shasum -a 256 "$OUT/$name.zip"
+  unzip -o -q "$OUT/$name.zip" -d "$OUT/$name-x"
+  bin="$(find "$OUT/$name-x" -type f -name "$name" | head -1)"
+  if [ -z "$bin" ] || ! file "$bin" | grep -q "arm64"; then echo "No arm64 $name in the download" >&2; return 1; fi
+  cp "$bin" "$RES/bin/$name" && chmod +x "$RES/bin/$name"
 }
 fetch_tool ffmpeg
 fetch_tool ffprobe

@@ -52,7 +52,7 @@ jobs:
           $RES/engine/python/bin/python3 -m pip install -q --target /tmp/pt pytest
           cd engine
           PATH=$RES/bin:$PATH PYTHONPATH=/tmp/pt:$RES/engine/app PODCUT_FFMPEG=$RES/bin/ffmpeg PODCUT_FFPROBE=$RES/bin/ffprobe \
-            $RES/engine/python/bin/python3 -m pytest -q -x tests
+            $RES/engine/python/bin/python3 -m pytest -q tests
       - name: App launches without crashing
         run: |
           build/PodCut.app/Contents/MacOS/PodCut & PID=$!
