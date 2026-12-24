@@ -89,6 +89,10 @@ struct PeopleView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(problems.isEmpty ? readySummary : "Before you start").font(.headline)
                 ForEach(problems, id: \.self) { Text("• \($0)").font(.callout).foregroundStyle(.secondary) }
+                if project.isStale {
+                    Text("Files changed since the last analysis. Re-analyze to use them in the edit.")
+                        .font(.callout).foregroundStyle(.orange)
+                }
                 if problems.isEmpty {
                     Text("Footage stays where it is. Keep the drive plugged in; progress is saved after each step.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -99,7 +103,7 @@ struct PeopleView: View {
                 Label(project.step >= 1 ? "Re-analyze" : "Start processing", systemImage: "play.fill")
                     .padding(.horizontal, 12).padding(.vertical, 6)
             }
-            .buttonStyle(.borderedProminent).controlSize(.large)
+            .buttonStyle(.borderedProminent).tint(Theme.button).controlSize(.large)
             .disabled(!problems.isEmpty || engine.running)
         }
         .padding(18)
@@ -306,7 +310,7 @@ struct DropZone: View {
 
     var body: some View {
         Button {
-            let p = pickFiles()
+            let p = expandFolders(pickFiles())
             if !p.isEmpty { onFiles(p) }
         } label: {
             HStack {
@@ -322,7 +326,7 @@ struct DropZone: View {
         }
         .buttonStyle(.plain)
         .dropDestination(for: URL.self) { urls, _ in
-            let paths = urls.filter { $0.isFileURL }.map(\.path)
+            let paths = expandFolders(urls.filter { $0.isFileURL }.map(\.path))
             if !paths.isEmpty { onFiles(paths) }
             return !paths.isEmpty
         } isTargeted: { targeted = $0 }
@@ -355,8 +359,10 @@ struct FileCheck: View {
         let infos = files.compactMap { probes[$0] }
         let missing = files.filter { !FileManager.default.fileExists(atPath: $0) }
         let errors = infos.filter { $0.error != nil }
-        out.append(missing.isEmpty && errors.isEmpty ? Line(text: "All \(files.count) files open", ok: true)
-                   : Line(text: "\(missing.count + errors.count) file(s) missing or unreadable: " + (missing + errors.map(\.path)).map { ($0 as NSString).lastPathComponent }.joined(separator: ", "), ok: false))
+        let pending = files.filter { probes[$0] == nil && !missing.contains($0) }
+        if !pending.isEmpty { out.append(Line(text: "Still checking \(pending.count) file\(pending.count == 1 ? "" : "s")…", ok: false)) }
+        else { out.append(missing.isEmpty && errors.isEmpty ? Line(text: "All \(files.count) files open", ok: true)
+                   : Line(text: "\(missing.count + errors.count) file(s) missing or unreadable: " + (missing + errors.map(\.path)).map { ($0 as NSString).lastPathComponent }.joined(separator: ", "), ok: false)) }
         let noAudio = infos.filter { $0.error == nil && $0.hasAudio == false }
         if !noAudio.isEmpty {
             out.append(Line(text: "No sound in: " + noAudio.map { ($0.path as NSString).lastPathComponent }.joined(separator: ", ") + " (can't be synced by sound)", ok: false))

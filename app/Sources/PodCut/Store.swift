@@ -6,6 +6,7 @@ import SwiftUI
 /// App-wide settings stored in UserDefaults. The Gemini key lives in the Keychain, not here.
 final class AppSettings: Observable {
     static let shared = AppSettings()
+    static let defaultGeminiModel = "gemini-3.8-flash"
     private let d = UserDefaults.standard
     private let registrar = ObservationRegistrar()
 
@@ -23,7 +24,11 @@ final class AppSettings: Observable {
         set { write(\.performance, "performance", newValue) }
     }
     var geminiModel: String {
-        get { read(\.geminiModel, "geminiModel", "gemini-2.5-flash") }
+        get {
+            // Google closed gemini-2.5-flash to new users, so a saved old default moves to the new one
+            let m = read(\.geminiModel, "geminiModel", Self.defaultGeminiModel)
+            return m == "gemini-2.5-flash" ? Self.defaultGeminiModel : m
+        }
         set { write(\.geminiModel, "geminiModel", newValue) }
     }
     var transcriptEngine: String {
@@ -126,6 +131,13 @@ final class ProjectStore {
         if let i = projects.firstIndex(where: { $0.id == p.id }) { projects[i] = p } else { projects.insert(p, at: 0) }
     }
 
+    /// Changes a project by id, so a finished job always lands on the project that started it.
+    func update(_ id: String, _ change: (inout Project) -> Void) {
+        guard var p = projects.first(where: { $0.id == id }) else { return }
+        change(&p)
+        save(p)
+    }
+
     func create() -> Project {
         var p = Project.new(name: "New podcast \(projects.count + 1)")
         p.quality = AppSettings.shared.defaultQuality
@@ -150,6 +162,9 @@ final class ProjectStore {
         c.createdAt = Date()
         c.step = 0
         c.trim = nil
+        c.keepBreaks = []
+        c.exportDir = nil
+        c.analyzedInputs = nil
         save(c)
         selection = c.id
     }
@@ -179,6 +194,8 @@ enum Theme {
             ? NSColor(red: 0.82, green: 0.74, blue: 1.0, alpha: 1)
             : NSColor(red: 0.40, green: 0.31, blue: 0.64, alpha: 1)
     })
+    /// Filled buttons carry white text, so they need the deep purple in dark mode too.
+    static let button = Color(red: 0.42, green: 0.32, blue: 0.70)
     static let personColors: [Color] = [
         Color(red: 0.82, green: 0.74, blue: 1.0), Color(red: 0.50, green: 0.85, blue: 0.78),
         Color(red: 1.0, green: 0.72, blue: 0.49), Color(red: 0.94, green: 0.72, blue: 0.78),
@@ -198,4 +215,24 @@ func pickFiles(multiple: Bool = true, directory: Bool = false) -> [String] {
     panel.canChooseDirectories = directory
     panel.canCreateDirectories = directory
     return panel.runModal() == .OK ? panel.urls.map(\.path) : []
+}
+
+private let mediaExtensions: Set<String> = [
+    "mp4", "mov", "m4v", "mkv", "mxf", "avi", "mts", "m2ts", "webm", "mpg", "mpeg", "braw", "r3d",
+    "wav", "bwf", "mp3", "m4a", "aac", "flac", "aif", "aiff", "ogg", "opus", "caf",
+]
+
+/// Folders (a whole camera card, say) become the media files inside them, in order. Files pass through.
+func expandFolders(_ paths: [String]) -> [String] {
+    let fm = FileManager.default
+    return paths.flatMap { path -> [String] in
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return [path] }
+        guard let items = fm.enumerator(at: URL(fileURLWithPath: path), includingPropertiesForKeys: nil,
+                                        options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+        return items.compactMap { $0 as? URL }
+            .filter { mediaExtensions.contains($0.pathExtension.lowercased()) }
+            .map(\.path)
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
 }

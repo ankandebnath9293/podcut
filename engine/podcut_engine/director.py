@@ -133,6 +133,7 @@ def viterbi(C, min_steps, switch_cost=2.5, cut_steps=None, jump_bonus=2.2, jump_
     D = max(1, min_steps)
     INF = np.float32(1e18)
     Cf = np.where(np.isfinite(C), C, INF).astype(np.float32)
+    Cf[:, ~np.isfinite(C).any(axis=0)] = 0  # no camera rolling: no preference (all-INF would erase the search)
     dp = np.full((A, D + 1), INF, np.float32)
     dp[:, D] = Cf[:, 0]
     bp_kind = np.zeros((N, A, D + 1), np.int16)  # encodes previous (a, d) as a*(D+1)+d
@@ -242,6 +243,19 @@ def open_wide(path, angles, C, seconds=4.0, min_steps=20):
         if path[n] != wides[0] and k - n < min_steps:
             path[n:k] = wides[0]
     return path
+
+
+def snap_to_joins(shots, joins, reach=0.3):
+    """The director works on a 0.1 s grid, silence cuts on frames. A switch that lands just beside a cut would
+    flash the wrong camera for a few frames, so move it exactly onto the cut."""
+    joins = np.asarray(joins)
+    if not len(joins):
+        return shots
+    for prev, sh in zip(shots, shots[1:]):
+        j = float(joins[np.argmin(np.abs(joins - sh["start"]))])
+        if abs(j - sh["start"]) <= reach and prev["start"] < j < sh["end"]:
+            prev["end"] = sh["start"] = j
+    return shots
 
 
 def direct(angles, persons, held, group, exchange, involved, avail, bad, settings, cut_steps=None):

@@ -64,7 +64,7 @@ struct SyncView: View {
                             Label(project.step >= 2 ? "Rebuild the edit" : "Looks right, build the edit", systemImage: "scissors")
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                         }
-                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(engine.running)
+                        .buttonStyle(.borderedProminent).tint(Theme.button).controlSize(.large).disabled(engine.running)
                     }
                     .padding(18)
                     .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -141,11 +141,13 @@ struct TimelineChart: View {
                             .overlay(alignment: .leading) { handle }
                             .overlay(alignment: .trailing) { handle }
                             .offset(x: x0)
+                            .padding(.top, 22)  // below the time labels, so the handles never cover them
                             .allowsHitTesting(false)
                         ForEach(Array(analysis.breaks.enumerated()), id: \.offset) { i, b in
                             Rectangle().fill(Color.yellow.opacity(project.keepBreaks.contains(i) ? 0.08 : 0.25))
                                 .frame(width: max(2, CGFloat((b.end - b.start) / span) * w))
                                 .offset(x: CGFloat((b.start - analysis.t0) / span) * w)
+                                .padding(.top, 22)
                                 .allowsHitTesting(false)
                         }
                     }

@@ -40,7 +40,7 @@ struct ShortsView: View {
                         } label: {
                             Label(items.isEmpty ? "Suggest Shorts" : "Generate more", systemImage: "sparkles")
                         }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .buttonStyle(.borderedProminent).tint(Theme.button).controlSize(.large)
                         .disabled(engine.running || !hasKey || result == nil)
                     }
                     Text("The first run also makes the transcript (and an SRT next to the XML). Later runs reuse it and never repeat earlier suggestions.")
@@ -57,7 +57,7 @@ struct ShortsView: View {
                         } label: {
                             Label("Render \(approved.count) approved", systemImage: "rectangle.portrait.badge.plus")
                         }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .buttonStyle(.borderedProminent).tint(Theme.button).controlSize(.large)
                         .disabled(approved.isEmpty || engine.running)
                         Button("Open Shorts folder") { reveal((project.exportDir ?? store.defaultExportDir(project)) + "/Shorts") }
                     }
@@ -66,7 +66,8 @@ struct ShortsView: View {
             }
             .padding(24).frame(maxWidth: 1100).frame(maxWidth: .infinity)
         }
-        .onAppear { items = store.shorts(project)?.items ?? [] }
+        .onAppear(perform: reload)
+        .onChange(of: engine.running) { _, running in if !running { reload() } }
     }
 
     private func card(_ it: ShortItem) -> some View {
@@ -115,7 +116,7 @@ struct ShortsView: View {
     private func suggest() {
         store.save(project)
         engine.run(["shorts-suggest", store.path(for: project), "--type", kind, "--count", "\(count)"],
-                   label: "Finding Shorts with Gemini", cacheDir: store.cacheDir(for: project)) { _ in reload() }
+                   label: "Finding Shorts with Gemini", project: project.name, cacheDir: store.cacheDir(for: project)) { _ in reload() }
     }
 
     /// Approve/reject is saved straight into shorts.json (keeps every other field the engine wrote).
@@ -135,6 +136,6 @@ struct ShortsView: View {
 
     private func render(_ ids: [Int]) {
         engine.run(["shorts-render", store.path(for: project), "--ids", ids.map(String.init).joined(separator: ",")],
-                   label: "Rendering Shorts", cacheDir: store.cacheDir(for: project)) { _ in reload() }
+                   label: "Rendering Shorts", project: project.name, cacheDir: store.cacheDir(for: project)) { _ in reload() }
     }
 }

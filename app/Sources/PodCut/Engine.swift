@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import Security
@@ -12,6 +13,8 @@ final class EngineRun {
     var error: String?
     var errorDetail: String?
     var paused = false
+    var projectName = ""
+    private var activity: NSObjectProtocol?
     private var process: Process?
     private var buffer = Data()
     private var stderrTail = Data()
@@ -50,10 +53,10 @@ final class EngineRun {
     }
 
     /// Runs `podcut_engine <args>`; completion gets the final "done" event, or nil on failure (see `error`).
-    func run(_ args: [String], label: String, cacheDir: String? = nil, completion: @escaping ([String: Any]?) -> Void) {
+    func run(_ args: [String], label: String, project: String = "", cacheDir: String? = nil, completion: @escaping ([String: Any]?) -> Void) {
         guard !running else { return }
         error = nil; errorDetail = nil; warning = nil
-        stageLabel = label; progress = 0; paused = false
+        stageLabel = label; progress = 0; paused = false; projectName = project
         buffer = Data(); stderrTail = Data(); lastDone = nil
         pauseFile = cacheDir.map { ($0 as NSString).appendingPathComponent("PAUSE") }
         if let pf = pauseFile { try? FileManager.default.removeItem(atPath: pf) }
@@ -88,6 +91,7 @@ final class EngineRun {
                 if !rest.isEmpty { self.consume(rest) }
                 self.running = false
                 self.process = nil
+                self.endActivity()
                 if proc.terminationStatus == 0, let done = self.lastDone {
                     self.progress = 1
                     completion(done)
@@ -95,7 +99,7 @@ final class EngineRun {
                     if self.error == nil {
                         self.error = proc.terminationReason == .uncaughtSignal ? "Stopped." :
                             "The engine stopped unexpectedly (code \(proc.terminationStatus))."
-                        self.errorDetail = String(data: self.stderrTail, encoding: .utf8)
+                        self.errorDetail = String(decoding: self.stderrTail, as: UTF8.self)
                     }
                     completion(nil)
                 }
@@ -105,6 +109,9 @@ final class EngineRun {
             try p.run()
             process = p
             running = true
+            if cacheDir != nil {  // long jobs keep the Mac (and the SSD) awake; quick checks don't
+                activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "PodCut: \(label)")
+            }
         } catch {
             self.error = "Couldn't start the PodCut engine: \(error.localizedDescription)"
             completion(nil)
@@ -120,7 +127,9 @@ final class EngineRun {
                   let ev = obj["event"] as? String else { continue }
             switch ev {
             case "stage": stageLabel = obj["label"] as? String ?? stageLabel; progress = 0
-            case "progress": progress = obj["value"] as? Double ?? progress
+            case "progress":
+                progress = obj["value"] as? Double ?? progress
+                if activity != nil { NSApp.dockTile.badgeLabel = "\(Int(progress * 100))%" }
             case "warning": warning = obj["message"] as? String
             case "error":
                 error = obj["message"] as? String ?? "Something went wrong."
@@ -129,6 +138,15 @@ final class EngineRun {
             default: break
             }
         }
+    }
+
+    /// Lets the Mac sleep again, clears the Dock percentage and bounces the icon if the editor is in another app.
+    private func endActivity() {
+        guard let a = activity else { return }
+        ProcessInfo.processInfo.endActivity(a)
+        activity = nil
+        NSApp.dockTile.badgeLabel = nil
+        if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
     }
 
     func stop() { process?.terminate() }

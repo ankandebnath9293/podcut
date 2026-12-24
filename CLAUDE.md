@@ -43,10 +43,16 @@ Each person's mic + their solo camera, plus shared angles (two-shot / wide) go i
 - Ponytail at the lite level on all coding work: smallest complete change, reuse what exists, no unrequested abstractions; mention it in the reply.
 - Small features that clearly improve quality are welcome; name each one so Ankan can say no.
 - Always test fully before handing over: engine tests locally, then one CI run. New logic gets a test (see `engine/tests/`: synthetic podcasts with known offsets, drift, split files, mixed formats; fake Gemini server for Shorts).
-- macOS CI minutes are limited (private repo, 10x multiplier): batch changes into one push, put `[skip ci]` in commit messages that only touch docs, cancel redundant runs, keep artifacts at 1-day retention and delete them after download. Only one release asset (`latest`) is kept.
+- The repo is public (since 25 Dec 2026), so CI minutes are free, and anything committed is visible to everyone: no client names, footage or keys. Test builds on other branches never publish; only `main` replaces the `latest` release. Still batch changes into one push, put `[skip ci]` in commit messages that only touch docs, cancel redundant runs, keep artifacts at 1-day retention and delete them after download. Only one release asset (`latest`) is kept.
 - Design taste: Material 3 Expressive feel, dark mode must look good, editor-friendly, no glitches.
 
 ## Status and next steps
 - v1.0 shipped (Nov 2026): first real 45-min Bangla episode synced correctly (residuals 6–17 ms; AI-enhanced MP3s match slightly less exactly than raw audio).
-- Next: tune angle choice and bad-moment detection from real-footage feedback; fix the timeline end label hidden behind the drag handle.
+- v1.0.1 (Dec 2026): full audit; every fix is listed in `CHANGELOG.md`, each engine fix with a test in `tests/test_regressions.py`. Decisions worth knowing:
+  - Camera source ids start with `c`, mic ids with `s`, so one file can be both. Bump `ENGINE_VERSION` whenever sync or speech changes: it is part of the cache key.
+  - Shots snap to silence joins (`director.snap_to_joins`); Shorts and their XML are laid out in whole sequence frames.
+  - `result.json` has `clock` (which analysis its times belong to) and `export` (safe copies and mono mics, reused by Shorts). `build()` moves `shorts.json` to the new cut.
+  - New Swift fields on `Project` must be optional, or old project files stop decoding.
+- To check on real footage: mixed-resolution scaling in Premiere and Resolve, memory during "Reading audio and frames" on a long show, stereo mics left on Both (the XML places channel 1 only).
+- Next: tune angle choice and bad-moment detection from real-footage feedback.
 - Then: local private transcript (Bangla Whisper large + word aligner, MLX) with on-demand model downloads and a Models section in Settings; Bangla filler and retake removal with a local 8–12B LLM; in-app preview and shot override; Premiere UXP panel with true multicam sequences; optional Premiere proxies; captions burned with correct Bangla conjuncts.

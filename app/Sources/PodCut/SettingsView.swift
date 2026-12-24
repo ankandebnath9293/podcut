@@ -43,7 +43,7 @@ struct AISettings: View {
             } header: { Text("Gemini (Google AI Studio)") }
             Section {
                 TextField("Model", text: $settings.geminiModel)
-                Text("Default gemini-2.5-flash works on the free tier. Change only if Google renames models.")
+                Text("Default \(AppSettings.defaultGeminiModel) works on the free tier. Change it only if Google retires that model.")
                     .font(.caption).foregroundStyle(.secondary)
             } header: { Text("Model") }
             Section {
@@ -125,6 +125,7 @@ struct DefaultsSettings: View {
 }
 
 struct StorageSettings: View {
+    @Environment(EngineRun.self) private var engine
     @State private var settings = AppSettings.shared
     @State private var cacheSize: Int64 = 0
     @State private var tester = EngineRun()
@@ -141,7 +142,7 @@ struct StorageSettings: View {
                     Text("Work cache: " + ByteCountFormatter.string(fromByteCount: cacheSize, countStyle: .file))
                     Spacer()
                     Button("Show") { reveal(AppSettings.cacheRoot.path) }
-                    Button("Clear…") { clearCache() }
+                    Button("Clear…") { clearCache() }.disabled(engine.running)
                 }
                 Text("Extracted audio and analysis per project, so jobs resume fast. Safe to clear; projects re-analyze when needed.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -179,11 +180,18 @@ struct StorageSettings: View {
     private func clearCache() {
         let a = NSAlert()
         a.messageText = "Clear the work cache?"
-        a.informativeText = "Projects keep their settings; analysis will run again next time. Footage and exports are not touched."
+        a.informativeText = "Projects keep their settings, transcripts and Shorts; analysis will run again next time. Footage and exports are not touched."
         a.addButton(withTitle: "Clear")
         a.addButton(withTitle: "Cancel")
         if a.runModal() == .alertFirstButtonReturn {
-            try? FileManager.default.removeItem(at: AppSettings.cacheRoot)
+            let fm = FileManager.default
+            let keep = ["shorts.json", "transcript.json", "result.json"]  // Gemini work and approvals can't be recomputed
+            for dir in (try? fm.contentsOfDirectory(at: AppSettings.cacheRoot, includingPropertiesForKeys: nil)) ?? [] {
+                for item in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+                where !keep.contains(item.lastPathComponent) {
+                    try? fm.removeItem(at: item)
+                }
+            }
             measure()
         }
     }

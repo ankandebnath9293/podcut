@@ -22,6 +22,8 @@ class Governor:
         self.cpus = os.cpu_count() or 4
         self._last_warn = 0.0
         self._proc = psutil.Process() if psutil else None
+        self._kids = {}
+        self._busy, self._busy_at = False, 0.0
 
     def nice(self):
         return {"max": 0, "balanced": 5, "gentle": 12}[self.mode]
@@ -43,15 +45,20 @@ class Governor:
         """True when other apps use more than half the CPU (the editor is working on this Mac)."""
         if not psutil:
             return False
-        total = psutil.cpu_percent(interval=0.2)
+        if time.time() - self._busy_at < 2:  # several workers ask at once; one reading serves them all
+            return self._busy
+        self._busy_at = time.time()
+        total = psutil.cpu_percent(interval=None)  # since the last reading, never blocks
         mine = 0.0
         try:
             mine = self._proc.cpu_percent(interval=None) / self.cpus
             for c in self._proc.children(recursive=True):
+                c = self._kids.setdefault(c.pid, c)  # a new Process object always reads 0 first
                 mine += c.cpu_percent(interval=None) / self.cpus
         except Exception:
             pass
-        return (total - mine) > 50
+        self._busy = (total - mine) > 50
+        return self._busy
 
     def workers(self, wanted):
         base = {"max": min(3, max(1, self.cpus // 3)), "balanced": 2, "gentle": 1}[self.mode]
@@ -70,10 +77,13 @@ class Governor:
                       message="Memory is tight. Close Chrome or other heavy apps so the next step runs faster.")
         return ok
 
-    def checkpoint(self):
-        """Call between work units: honours Pause, and waits out critical memory pressure."""
+    def wait_if_paused(self):
         while self.pause_file and os.path.exists(self.pause_file):
             time.sleep(0.5)
+
+    def checkpoint(self):
+        """Call between work units: honours Pause, and waits out critical memory pressure."""
+        self.wait_if_paused()
         avail = self.available()
         now = time.time()
         if avail < 0.7 * GB:

@@ -7,7 +7,7 @@
 **A free, open-source auto-editor for multi-camera podcasts on the Mac.**<br>
 Drop in every mic and camera. Get back a synced, silence-cut, camera-switched timeline you can still edit in Premiere Pro or DaVinci Resolve.
 
-![Version](https://img.shields.io/badge/version-1.0.0-6750A4)
+![Version](https://img.shields.io/badge/version-1.0.1-6750A4)
 ![Status](https://img.shields.io/badge/status-active%20development-2E7D32)
 ![Platform](https://img.shields.io/badge/macOS%2014%2B-Apple%20Silicon-1D1B20)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0B57D0)](LICENSE)
@@ -20,7 +20,7 @@ Drop in every mic and camera. Get back a synced, silence-cut, camera-switched ti
 
 ## Project status
 
-**Current version: 1.0.0 (November 2026), in active development.** PodCut works end to end today, and we are still improving it. The [roadmap](#roadmap) shows what comes next and the [changelog](CHANGELOG.md) shows what has shipped.
+**Current version: 1.0.1 (December 2026), in active development.** PodCut works end to end today, and we are still improving it. The [roadmap](#roadmap) shows what comes next and the [changelog](CHANGELOG.md) shows what has shipped.
 
 ## Why PodCut exists
 
@@ -53,8 +53,9 @@ There is also a **talking-head mode** for one person and one camera.
 | Check | Result |
 |---|---|
 | Synthetic 3-person episode: 7 files, 6 formats, known true offsets | Every file synced within **2.5 ms** (a 60 fps frame is 16.7 ms) |
-| Real 45-minute Bangla episode | Synced correctly, with 6–17 ms of remaining variation |
-| Automated tests | 16 tests covering sync, cuts, camera choices, export, Shorts and crash recovery |
+| Simulated 3-hour recording with a drifting recorder clock (100 ppm) | Stays within **0.3 ms** from start to end |
+| Real 45-minute Bangla episode (v1.0.0) | Synced correctly, with 6–17 ms of remaining variation |
+| Automated tests | 41 tests covering sync, cuts, camera choices, export, Shorts and crash recovery |
 
 The end-to-end test fails if any file is more than 4 ms out, or if a clip in the exported timeline is more than 1.5 frames from where it should be. CI runs the tests on Linux and again on macOS inside the built app's own runtime.
 
@@ -68,14 +69,14 @@ You need a Mac with **Apple Silicon** (M1 or newer), **macOS 14+** and **16 GB o
 
 ## Use it
 
-1. **People & Files**: add each person's mic and camera, plus any two-shot or wide cameras. Every camera needs its own sound, even rough sound.
+1. **People & Files**: add each person's mic and camera, plus any two-shot or wide cameras. You can drop a whole camera-card folder. Every camera needs its own sound, even rough sound.
 2. **Sync & Trim**: check where the show starts and ends, adjust the editing rules if you like, then build the edit.
 3. **Review & Export**: in Premiere Pro, choose **File → Import** and pick the XML.
 4. **Shorts** (optional): add your own [Gemini API key](https://aistudio.google.com/apikey) in Settings, choose how many clips you want, and approve the ones to render.
 
 PodCut reads what ffmpeg reads, including MP4, MOV, MKV, MXF, AVI, WAV, MP3, FLAC and AAC. If a job is interrupted, start it again and it continues from the last finished step.
 
-> **Shorts and Gemini models:** Google retires models over time and may not offer older ones to new keys. If Shorts reports a model error, enter a current model name in **Settings → AI**.
+> **Shorts and Gemini models:** the default is `gemini-3.8-flash`, which has a free tier. Google retires models over time, so if **Test** in **Settings → AI** reports a model error, enter a current Flash model there.
 
 ## Privacy
 
@@ -148,7 +149,7 @@ To build the Mac app, run `bash scripts/build_app.sh` on an Apple Silicon Mac wi
 
 **Working on now**
 - [ ] Better camera choice and bad-moment detection, tuned on real footage
-- [ ] Timeline display fixes in the app
+- [ ] In-app performance and memory checks on long, real projects
 
 **Planned**
 - [ ] Private, on-device transcripts, starting with Bangla

@@ -60,6 +60,7 @@ struct Project: Codable, Identifiable, Hashable {
     var cacheDir: String?
     var createdAt = Date()
     var step = 0                  // furthest finished step: 0 setup, 1 analyzed, 2 built
+    var analyzedInputs: String?   // inputKey at the last analysis (optional: older files don't have it)
 
     static func new(name: String) -> Project {
         let id = String(UUID().uuidString.prefix(8)).lowercased()
@@ -71,6 +72,23 @@ struct Project: Codable, Identifiable, Hashable {
     var allFiles: [String] {
         people.flatMap { $0.mics.map(\.path) + $0.camera } + angles.flatMap(\.files)
     }
+
+    /// Everything the analysis depends on. When it changes, the old analysis and edit no longer match the files.
+    var inputKey: String {
+        var parts: [String] = []
+        for p in people {
+            parts.append("person " + p.id)
+            parts += p.mics.map { "mic \($0.path) \($0.channel)" }
+            parts += p.camera.map { "cam " + $0 }
+        }
+        for a in angles {
+            parts.append("angle " + a.id)
+            parts += a.files.map { "file " + $0 }
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    var isStale: Bool { step >= 1 && analyzedInputs != nil && analyzedInputs != inputKey }
 }
 
 // MARK: - Engine outputs

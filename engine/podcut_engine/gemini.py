@@ -1,5 +1,6 @@
 """Minimal Gemini API client (Google AI Studio key). Standard library only.
 The key is read from the environment by the caller and sent in a header, never in a URL or log."""
+import http.client
 import json
 import os
 import random
@@ -8,11 +9,15 @@ import urllib.error
 import urllib.request
 
 API = os.environ.get("PODCUT_GEMINI_BASE", "https://generativelanguage.googleapis.com")
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.8-flash"
 
 
 class GeminiError(Exception):
     pass
+
+
+class GeminiTruncated(GeminiError):
+    """The answer hit the output limit; asking for a shorter piece works."""
 
 
 class Gemini:
@@ -31,7 +36,7 @@ class Gemini:
         data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
         if data is not None and "Content-Type" not in h and not raw:
             h["Content-Type"] = "application/json"
-        delay = 5.0
+        delay, busy = 5.0, 429
         for attempt in range(tries):
             req = urllib.request.Request(url, data=data, headers=h, method=method)
             try:
@@ -40,25 +45,33 @@ class Gemini:
                     return r.status, dict(r.headers), payload
             except urllib.error.HTTPError as e:
                 text = e.read().decode("utf-8", "replace")
-                if e.code in (400, 401, 403) and ("API key" in text or "PERMISSION_DENIED" in text or e.code != 400):
+                if e.code == 401 or (e.code in (400, 403) and "API key" in text):
                     raise GeminiError("Gemini rejected the API key. Check it in Settings.")
+                if e.code == 403:
+                    raise GeminiError(f"Gemini refused access: {_error_text(text)}")
+                if e.code == 404 and "/models/" in url:
+                    raise GeminiError(f"The Gemini model \"{self.model}\" isn't available to your key. In Settings, open "
+                                      f"AI and set the model to {DEFAULT_MODEL}, or another current Flash model.")
                 if e.code == 429 or e.code >= 500:
-                    wait = _retry_delay(text) or delay
+                    wait, busy = _retry_delay(text) or delay, e.code
                     self.emit("warning", code="gemini_wait",
                               message=f"Gemini free tier is busy or rate-limited. Retrying in {int(wait)} s.")
                     time.sleep(wait + random.random())
                     delay = min(delay * 2, 120)
                     continue
-                raise GeminiError(f"Gemini error {e.code}: {text[:300]}")
-            except (urllib.error.URLError, TimeoutError) as e:
+                raise GeminiError(f"Gemini error {e.code}: {_error_text(text)}")
+            except (OSError, http.client.HTTPException) as e:  # offline, timeout, connection dropped mid-answer
                 if attempt == tries - 1:
                     raise GeminiError(f"Can't reach Gemini (internet?): {e}")
                 time.sleep(delay)
                 delay = min(delay * 2, 120)
-        raise GeminiError("Gemini kept refusing (free-tier daily limit reached?). Try again later.")
+        raise GeminiError("Gemini's free limit is used up for now. Finished parts are saved, so try again later." if busy == 429
+                          else f"Gemini is having problems right now (error {busy}). Try again in a few minutes.")
 
     def test(self):
-        self._call("GET", f"{self.base}/v1beta/models?pageSize=1")
+        """One tiny real request, so a retired or blocked model shows up here and not in the middle of a job."""
+        self._call("POST", f"{self.base}/v1beta/models/{self.model}:generateContent",
+                   {"contents": [{"role": "user", "parts": [{"text": "Reply with OK."}]}]}, tries=2)
         return True
 
     def upload(self, path, mime):
@@ -91,12 +104,13 @@ class Gemini:
         except GeminiError:
             pass
 
-    def generate_json(self, parts, schema, temperature=0.4):
+    def generate_json(self, parts, schema):
         body = {"contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema,
-                                     "temperature": temperature}}
+                "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema}}
         _, _, payload = self._call("POST", f"{self.base}/v1beta/models/{self.model}:generateContent", body)
         resp = json.loads(payload)
+        if any(c.get("finishReason") == "MAX_TOKENS" for c in resp.get("candidates", [])):
+            raise GeminiTruncated("Gemini's answer was too long and got cut off. Try again.")
         try:
             text = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"])
         except (KeyError, IndexError):
@@ -106,6 +120,13 @@ class Gemini:
             return json.loads(text)
         except json.JSONDecodeError:
             raise GeminiError("Gemini's answer wasn't valid JSON. Try again.")
+
+
+def _error_text(text):
+    try:
+        return json.loads(text)["error"]["message"][:300]
+    except (ValueError, KeyError, TypeError):
+        return text[:300]
 
 
 def _retry_delay(text):

@@ -72,11 +72,16 @@ def probe(path):
         out.update(video_codec=v.get("codec_name"), width=int(v.get("width") or 0), height=int(v.get("height") or 0),
                    fps=rf or af or 30.0, fps_str=v.get("r_frame_rate"),
                    vfr=bool(rf and af and abs(rf - af) / rf > 0.01))
+        turn = next((float(x["rotation"]) for x in v.get("side_data_list", []) if "rotation" in x), 0)
+        if round(turn) % 180:  # filmed upright: ffmpeg and Premiere both show it turned
+            out["width"], out["height"] = out["height"], out["width"]
     # where audio starts relative to the picture (AAC priming in MKV, late audio on some cameras)
     vs = float((v or {}).get("start_time") or 0.0) if v else None
     as_ = float((a or {}).get("start_time") or 0.0) if a else None
     out["audio_shift"] = round(as_ - vs, 6) if (vs is not None and as_ is not None) else 0.0
     if a:
+        if out["container"] not in ("mp3", "aac") and a.get("duration") not in (None, "N/A"):  # those two only estimate it
+            out["audio_duration"] = float(a["duration"])
         out.update(audio_codec=a.get("codec_name"), sample_rate=int(a.get("sample_rate") or 0),
                    channels=int(a.get("channels") or 0))
     if out["duration"] <= 0:
@@ -108,12 +113,13 @@ def _hwaccel_args():
     return ["-hwaccel", "videotoolbox"] if sys.platform == "darwin" else []
 
 
-def extract(path, audio_out, info, frames_fps=0.0, frame_w=640, channel="mix", threads=0, on_frame=None, on_progress=None,
-            nice=0):
+def extract(path, audio_out, info, frames_fps=0.0, frame_w=640, channel="mix", threads=0, on_frame=None, on_progress=None):
     """One read of the file: writes 16 kHz mono float32 audio to audio_out and, if frames_fps > 0, streams
     small RGB frames to on_frame(index, time_sec, ndarray HxWx3). Audio is written to a temp file then renamed,
     so an interrupted run never leaves a half file that looks complete."""
     want_audio = info.get("has_audio") and audio_out
+    if want_audio and channel == "right" and info.get("channels", 2) < 2:
+        raise MediaError(f"{os.path.basename(path)} has only one channel. Set this mic to Both or Left.")
     want_frames = frames_fps > 0 and info.get("has_video") and on_frame is not None
     if not want_audio and not want_frames:
         return
@@ -133,8 +139,7 @@ def extract(path, audio_out, info, frames_fps=0.0, frame_w=640, channel="mix", t
         cmd += ["-map", "0:v:0", "-an", "-vf", f"fps={frames_fps},scale={frame_w}:{fh}", "-pix_fmt", "rgb24",
                 "-f", "rawvideo", "pipe:1"]
     log = open(os.devnull if not audio_out else audio_out + ".log", "w")
-    pre = (lambda: os.nice(nice)) if nice and hasattr(os, "nice") else None
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE if want_frames else subprocess.DEVNULL, stderr=log, preexec_fn=pre)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE if want_frames else subprocess.DEVNULL, stderr=log)
     ACTIVE.add(p)
     try:
         dur = info.get("duration") or 1
@@ -162,6 +167,11 @@ def extract(path, audio_out, info, frames_fps=0.0, frame_w=640, channel="mix", t
         msg = open(audio_out + ".log").read()[-400:] if audio_out and os.path.exists(audio_out + ".log") else ""
         raise MediaError(f"Decoding failed for {os.path.basename(path)}: {msg.strip() or 'ffmpeg error ' + str(rc)}")
     if want_audio:
+        # an unplugged drive or half-copied file can end early without an ffmpeg error; never cache that as complete
+        want, got = info.get("audio_duration") or 0, os.path.getsize(tmp) / 4 / AUDIO_SR
+        if got < want * 0.99 - 2:
+            raise MediaError(f"{os.path.basename(path)} stopped after {got:.0f} s of {want:.0f} s. Is the drive still "
+                             "connected? If so, copy the file again.")
         os.replace(tmp, audio_out)
     if on_progress:
         on_progress(1.0)
@@ -183,20 +193,27 @@ def premiere_unsafe(info):
     return bool(names & PREMIERE_UNSAFE)
 
 
-def rewrap_for_premiere(path, out_dir, info):
-    """Stream-copy into MOV (video) or WAV (audio-only). Returns new path. Lossless."""
+def rewrap_for_premiere(path, out_dir, info, fp=""):
+    """Stream-copy into MOV (video) or WAV (audio-only). Returns new path. Picture is copied, sound becomes PCM.
+    fp (file fingerprint) keeps two cards that both hold a C0001 from sharing one copy."""
     os.makedirs(out_dir, exist_ok=True)
-    base = os.path.splitext(os.path.basename(path))[0]
+    base = os.path.splitext(os.path.basename(path))[0] + ("_" + fp[:6] if fp else "")
     if info.get("has_video"):
         out = os.path.join(out_dir, base + ".mov")
-        cmd = [tool("ffmpeg"), "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0", "-c", "copy", out + ".part.mov"]
+        cmd = [tool("ffmpeg"), "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0:V:0", "-map", "0:a?",
+               "-c:v", "copy", "-c:a", "pcm_s24le", out + ".part.mov"]
     else:
         out = os.path.join(out_dir, base + ".wav")
         cmd = [tool("ffmpeg"), "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0:a", "-c:a", "pcm_s24le", out + ".part.wav"]
     if os.path.exists(out):
         return out
+    if info.get("video_codec") in ("vp8", "vp9", "av1"):
+        raise MediaError(f"Premiere can't open {os.path.basename(path)} ({info['video_codec'].upper()} video). "
+                         "Convert it to H.264 or ProRes and add that file instead.")
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
+        if os.path.exists(cmd[-1]):
+            os.remove(cmd[-1])
         raise MediaError(f"Couldn't make a Premiere-friendly copy of {os.path.basename(path)}: {r.stderr[-300:]}")
     os.replace(cmd[-1], out)
     return out

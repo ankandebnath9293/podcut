@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/build"
 APP="$OUT/PodCut.app"
 RES="$APP/Contents/Resources"
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-1.0.1}"
 BUILD_NUM="${BUILD_NUM:-1}"
 
 rm -rf "$OUT"

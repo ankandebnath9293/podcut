@@ -10,7 +10,7 @@ def snap_frames(T, origin, fps):
 
 
 def kept_ranges(active, energy, t0, show, fps, cut_silences=True, min_silence=0.8, pad=0.25, cut_breaks=(),
-                min_keep=0.4):
+                min_keep=0.4, keep_breaks=()):
     """active: [P, n] bool (raw voice activity, backchannels included); energy: [n] summed mic dB;
     show: (start, end) master seconds. Returns list of (start, end) master seconds to keep."""
     start, end = show
@@ -26,6 +26,8 @@ def kept_ranges(active, energy, t0, show, fps, cut_silences=True, min_silence=0.
             ca = k0 + a + int(pad / HOP_S)
             cb = k0 + b - int(pad / HOP_S)
             if cb - ca < 3:
+                continue
+            if any(t0 + (k0 + a) * HOP_S < k["end"] and t0 + (k0 + b) * HOP_S > k["start"] for k in keep_breaks):
                 continue
             removed.append((t0 + _quietest(energy, ca, 4) * HOP_S, t0 + _quietest(energy, cb, 4) * HOP_S))
     removed.sort()
@@ -45,10 +47,17 @@ def kept_ranges(active, energy, t0, show, fps, cut_silences=True, min_silence=0.
         a, b = snap_frames(np.array([a, b]), s_snap, fps)
         if out and a - out[-1][1] < 1.0 / fps + 1e-9:
             out[-1][1] = b  # gap vanished after snapping
-        elif b - a >= min_keep:
+            continue
+        if b - a >= min_keep:
             out.append([float(a), float(b)])
-        elif out:
-            out[-1][1] = float(b)  # too short to stand alone: keep the pause instead of a flash frame
+            continue
+        # too short to stand alone: join it across a short pause, give a lone word some room, drop silence
+        word = np.any(active[:, max(0, int((a - t0) / HOP_S)):max(0, int((b - t0) / HOP_S)) + 1])
+        if out and a - out[-1][1] <= (2.0 if word else min_keep):
+            out[-1][1] = float(b)
+        elif word:
+            a = snap_frames(np.array([max(start, b - min_keep)]), s_snap, fps)[0]
+            out.append([float(a), float(b)])
     return [tuple(x) for x in out]
 
 
@@ -57,6 +66,16 @@ def _quietest(energy, k, radius):
     if hi <= lo:
         return k
     return lo + int(np.argmin(energy[lo:hi]))
+
+
+def out_at(master_t, kept):
+    """Output time of a master time; a moment that was cut lands on the join."""
+    pos = 0.0
+    for a, b in kept:
+        if master_t < b:
+            return pos + max(0.0, master_t - a)
+        pos += b - a
+    return pos
 
 
 def out_to_master(kept):

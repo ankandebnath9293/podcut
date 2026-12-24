@@ -69,7 +69,7 @@ struct ContentView: View {
                             Button("Duplicate") { store.duplicate(p) }
                             Button("Show Export Folder") { reveal(p.exportDir ?? store.defaultExportDir(p)) }
                             Divider()
-                            Button("Delete…", role: .destructive) { confirmDelete(p) }
+                            Button("Delete…", role: .destructive) { confirmDelete(p) }.disabled(engine.running)
                         }
                     }
                 }
@@ -80,13 +80,13 @@ struct ContentView: View {
                     Label("New Project", systemImage: "plus").frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).tint(Theme.button)
                 .padding(12)
                 .disabled(engine.running)
             }
         } detail: {
-            if let id = store.selection, let i = store.projects.firstIndex(where: { $0.id == id }) {
-                ProjectView(project: $store.projects[i])
+            if let id = store.selection, let current = store.projects.first(where: { $0.id == id }) {
+                ProjectView(project: elementBinding($store.projects, current))
                     .id(id)
             } else {
                 EmptyState()
@@ -95,6 +95,7 @@ struct ContentView: View {
     }
 
     private func statusText(_ p: Project) -> String {
+        if p.isStale { return "Files changed · re-analyze" }
         switch p.step {
         case 2: return "Edit ready"
         case 1: return "Synced · check trim"
@@ -121,7 +122,7 @@ struct EmptyState: View {
             Text("Add each person's mic and camera, and PodCut syncs, cuts and frames it for Premiere.")
                 .foregroundStyle(.secondary)
             Button("New Project") { _ = store.create() }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .buttonStyle(.borderedProminent).tint(Theme.button).controlSize(.large)
         }
         .padding(40)
     }

@@ -79,10 +79,12 @@ struct ReviewView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Text(r.xml).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             }
+            .onDrag { NSItemProvider(object: URL(fileURLWithPath: r.xml) as NSURL) }
+            .help("Drag this into Premiere's Project panel to import it")
             Spacer()
             VStack(spacing: 8) {
                 Button { reveal(r.xml) } label: { Label("Show in Finder", systemImage: "folder").frame(minWidth: 170) }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .buttonStyle(.borderedProminent).tint(Theme.button).controlSize(.large)
                 if let app = premiereApp() {
                     Button { openInPremiere(r.xml, app) } label: { Label("Open in Premiere", systemImage: "film").frame(minWidth: 170) }
                         .controlSize(.large)

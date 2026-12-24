@@ -29,7 +29,8 @@ def pathurl(p):
 
 
 class Builder:
-    def __init__(self, media, seq_fps):
+    def __init__(self, media, seq_fps, size=None, fill=False):
+        self.size, self.fill = size, fill  # sequence (width, height); fill crops (9:16), otherwise the whole picture fits
         self.media = media  # path -> probe info
         self.defined = set()
         self.ids = {}
@@ -67,10 +68,16 @@ class Builder:
             fps = self.seq_fps  # audio clip in/out are counted in sequence frames
         real = rate_of(fps)[2]
         seq_real = rate_of(self.seq_fps)[2]
-        cin = int(round(src_in_s * real))
-        cout = cin + int(round((end - start) / seq_real * real))
         dur = int(round(info["duration"] * real))
+        length = int(round((end - start) / seq_real * real))
+        cin = max(0, min(int(round(src_in_s * real)), dur - length))  # never outside the media
+        cout = cin + length
         filt = ""
+        if kind == "video" and self.size and info.get("width") and info.get("height"):
+            # Premiere places clips at their own pixel size, so a 4K camera in a 1080p sequence needs 50%
+            fit = (max if self.fill else min)(self.size[0] / info["width"], self.size[1] / info["height"])
+            if scale or abs(fit - 1) > 0.005:
+                scale = (scale or 100.0) * fit
         if scale and kind == "video":
             filt = ("<filter><effect><name>Basic Motion</name><effectid>basic</effectid><effectcategory>motion"
                     "</effectcategory><effecttype>motion</effecttype><mediatype>video</mediatype>"
@@ -85,23 +92,38 @@ class Builder:
                 f"{self.file_xml(path, export_path)}{src}{filt}</clipitem>")
 
 
-def _part_at(parts, T):
-    """parts: list of (path, sync, duration). Part covering master time T (or None)."""
-    for path, s, dur in parts:
-        a = to_master(0.0, s["offset"], s["drift"])
-        b = to_master(dur, s["offset"], s["drift"])
-        if a - 1e-6 <= T < b - 1e-6:
-            return path, s, b
-    return None
+def _spans(parts, a, e, T, real):
+    """(seq_frame, n_frames, path, sync, master_T) for every stretch of [a, e) that some part was recording.
+    Holes are skipped, never fatal. Between split files a hole of about a frame (sync jitter) is bridged with a
+    one-frame clip, so there is no black flash and the clips around it stay exactly in sync."""
+    parts = sorted(((to_master(0.0, s["offset"], s["drift"]), to_master(dur, s["offset"], s["drift"]), path, s)
+                    for path, s, dur in parts), key=lambda p: p[0])
+    seen = False
+    while a < e:
+        n = 1
+        for start, end, path, s in parts:
+            early = (start - T) * real  # frames until this file starts
+            if early <= (2.5 if seen else 0.5) and (end - T) * real >= 0.99:
+                if early <= 0.5:
+                    n = min(e - a, max(1, int((end - T) * real + 0.01)))
+                    if s["drift"]:  # start a new clip before drift adds up to half a frame
+                        n = min(n, max(1, int(0.5 / abs(s["drift"]))))
+                yield a, n, path, s, T
+                seen = True
+                break
+        else:
+            seen = False
+        a += n
+        T += n / real
 
 
 def build_xml(name, seq_fps, width, height, media, kept, shots, angles, mics, markers=(), style="stacked",
-              punch_in=None, export_paths=None, scale_all=None):
+              punch_in=None, export_paths=None, fill=False):
     """kept: [(master_a, master_b)]; shots: [{start, end (output s), angle}]; angles: {id: {name, parts}};
     mics: [(label, parts)] with parts = [(path, sync, duration)]; markers: [{t (output s), name, comment}].
     punch_in: e.g. 115 -> alternate 100% / 115% at each jump cut (talking-head mode)."""
     export_paths = export_paths or {}
-    b = Builder(media, seq_fps)
+    b = Builder(media, seq_fps, (width, height), fill)
     _, _, real = rate_of(seq_fps)
     # integer frame layout of kept segments
     segs = []
@@ -124,60 +146,35 @@ def build_xml(name, seq_fps, width, height, media, kept, shots, angles, mics, ma
                 if e > a:
                     yield a, e, ma + (a - fs) / real, ang, si
 
-    def video_clips(angle_id, enabled_fn, scale_fn=lambda si: None):
+    def video_clips(angle_id, enabled_fn):
         parts = angles[angle_id]["parts"]
         out = []
         for a, e, T, ang, si in pieces():
-            # walk across split files if a piece straddles a part boundary
-            while e > a:
-                hit = _part_at(parts, T)
-                if hit is None:
-                    break  # this camera wasn't rolling here
-                path, s, part_end_T = hit
-                n_here = min(e - a, max(1, int((part_end_T - T) * real)))
-                out.append(b.clip(path, angles[angle_id]["name"], a, a + n_here, to_local(T, s["offset"], s["drift"]),
-                                  "video", enabled_fn(ang), export_paths.get(path), scale_fn(si)))
-                a += n_here
-                T += n_here / real
+            for x, n, path, sy, TT in _spans(parts, a, e, T, real):
+                out.append(b.clip(path, angles[angle_id]["name"], x, x + n, to_local(TT, sy["offset"], sy["drift"]),
+                                  "video", enabled_fn(ang), export_paths.get(path)))
         return out
 
     vtracks = []
     if style == "cut" or len(angles) == 1:
         clips = []
         for a, e, T, ang, si in pieces():
-            parts = angles[ang]["parts"]
-            aa, TT = a, T
-            while e > aa:
-                hit = _part_at(parts, TT)
-                if hit is None:
-                    break
-                path, s, pend = hit
-                n_here = min(e - aa, max(1, int((pend - TT) * real)))
-                sc = (punch_in if si % 2 else 100.0) if punch_in else scale_all
-                clips.append(b.clip(path, angles[ang]["name"], aa, aa + n_here, to_local(TT, s["offset"], s["drift"]),
+            sc = (punch_in if si % 2 else 100.0) if punch_in else None
+            for x, n, path, sy, TT in _spans(angles[ang]["parts"], a, e, T, real):
+                clips.append(b.clip(path, angles[ang]["name"], x, x + n, to_local(TT, sy["offset"], sy["drift"]),
                                     "video", True, export_paths.get(path), sc))
-                aa += n_here
-                TT += n_here / real
         vtracks = [clips]
     else:
         for aid in angles:
-            vtracks.append(video_clips(aid, lambda ang, aid=aid: ang == aid, lambda si: scale_all))
+            vtracks.append(video_clips(aid, lambda ang, aid=aid: ang == aid))
 
     atracks = []
     for label, parts in mics:
         clips = []
         for fs, fe, ma in segs:
-            a, T = fs, ma
-            while fe > a:
-                hit = _part_at(parts, T)
-                if hit is None:
-                    break
-                path, s, pend = hit
-                n_here = min(fe - a, max(1, int((pend - T) * real)))
-                clips.append(b.clip(path, label, a, a + n_here, to_local(T, s["offset"], s["drift"]), "audio",
+            for x, n, path, sy, T in _spans(parts, fs, fe, ma, real):
+                clips.append(b.clip(path, label, x, x + n, to_local(T, sy["offset"], sy["drift"]), "audio",
                                     True, export_paths.get(path)))
-                a += n_here
-                T += n_here / real
         atracks.append(clips)
 
     mk = "".join(f"<marker><name>{escape(m['name'])}</name><comment>{escape(m.get('comment', ''))}</comment>"

@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import time
+import unicodedata
 
 import numpy as np
 
@@ -19,7 +20,7 @@ from . import cuts, director, export_xml, media, speech, vision
 from . import sync as syncmod
 from .governor import Governor
 
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.0.1"
 
 DEFAULTS = {
     "min_shot": 2.0, "wide_every": 45.0, "reaction_cutaways": False, "open_wide": True, "lead": 0.2,
@@ -68,9 +69,11 @@ class Job:
             return default
 
     def stage(self, key, label):
+        self.gov.wait_if_paused()
         self.emit("stage", stage=key, label=label)
 
     def progress(self, key, v):
+        self.gov.wait_if_paused()
         self.emit("progress", stage=key, value=round(float(v), 4))
 
     def sources(self):
@@ -83,11 +86,11 @@ class Job:
                 out.append({"id": "s" + _h(m["path"], ch), "path": m["path"], "kind": "mic", "owner": person["id"],
                             "channel": ch, "label": f"{person['name']} mic"})
             for i, path in enumerate(person.get("camera", [])):
-                out.append({"id": "s" + _h(path, "mix"), "path": path, "kind": "camera", "angle": "solo_" + person["id"],
+                out.append({"id": "c" + _h(path, "solo_" + person["id"]), "path": path, "kind": "camera", "angle": "solo_" + person["id"],
                             "angle_kind": "solo", "channel": "mix", "part": i, "label": f"{person['name']} camera"})
         for ang in self.p.get("angles", []):
             for i, path in enumerate(ang.get("files", [])):
-                out.append({"id": "s" + _h(path, "mix"), "path": path, "kind": "camera", "angle": ang["id"],
+                out.append({"id": "c" + _h(path, ang["id"]), "path": path, "kind": "camera", "angle": ang["id"],
                             "angle_kind": ang.get("kind", "two_shot"), "channel": "mix", "part": i,
                             "label": ang.get("name", ang["id"])})
         seen, uniq = set(), []
@@ -163,8 +166,7 @@ class Job:
 
             media.extract(s["path"], apath if need_audio else None, info,
                           frames_fps=fps_sample if need_vision else 0.0, channel=s["channel"],
-                          threads=self.gov.ffmpeg_threads(), on_frame=on_frame, on_progress=on_prog,
-                          nice=self.gov.nice())
+                          threads=self.gov.ffmpeg_threads(), on_frame=on_frame, on_progress=on_prog)
             if need_vision:
                 motion = np.array([x["motion_map"] for x in samples], np.float16) if samples else np.zeros((0, 9, 16), np.float16)
                 meta = json.dumps([{"faces": x["faces"], "hands": x["hands"]} for x in samples])
@@ -176,8 +178,12 @@ class Job:
         order = sorted(srcs, key=lambda s: -infos[s["path"]]["duration"])
         with cf.ThreadPoolExecutor(max_workers=self.gov.workers(len(order))) as ex:
             futs = {ex.submit(work, s): s for s in order}
-            for f in cf.as_completed(futs):
-                f.result()  # re-raise decoding errors with the file name in the message
+            try:
+                for f in cf.as_completed(futs):
+                    f.result()  # re-raise decoding errors with the file name in the message
+            except BaseException:
+                ex.shutdown(wait=False, cancel_futures=True)  # don't read the other files before reporting it
+                raise
         self.progress("extract", 1.0)
 
         self.stage("sync", "Syncing everything by sound")
@@ -185,7 +191,7 @@ class Job:
         for s in srcs:
             if infos[s["path"]]["has_audio"]:
                 audio[s["id"]] = media.load_audio(self._file(f"audio/{s['id']}_{s['fp']}.f32"))
-        sync_key = _h(*sorted(f"{s['id']}{s['fp']}" for s in srcs if s["id"] in audio))
+        sync_key = _h(ENGINE_VERSION, *sorted(f"{s['id']}{s['fp']}" for s in srcs if s["id"] in audio))
         cached = self.load("sync.json")
         if cached and cached.get("key") == sync_key:
             ref, syncs = cached["ref"], cached["syncs"]
@@ -246,12 +252,20 @@ class Job:
             a, b = ranges[s["id"]]
             g = groups.setdefault(key, [a, b])
             g[0], g[1] = min(g[0], a), max(g[1], b)
-        for a, b in groups.values():
-            cov_lo, cov_hi = max(cov_lo, a), min(cov_hi, b)
+        for k, (a, b) in groups.items():  # every voice must be recorded; one camera stopping early is fine
+            if k in persons:
+                cov_lo, cov_hi = max(cov_lo, a), min(cov_hi, b)
+        cams = [g for k, g in groups.items() if k not in persons]
+        if cams:
+            cov_lo, cov_hi = max(cov_lo, min(a for a, _ in cams)), min(cov_hi, max(b for _, b in cams))
         if cov_hi - cov_lo < 10:
             cov_lo, cov_hi = t0, t1
             warnings.append({"code": "no_overlap", "message": "The files barely overlap in time. Check that they belong to the same recording."})
         show = speech.show_range(active, t0, (cov_lo, cov_hi))
+        names = {s.get("owner") if s["kind"] == "mic" else s.get("angle"): s["label"] for s in srcs}
+        for k, (a, b) in groups.items():
+            if a > show["start"] + 60 or b < show["end"] - 60 or (k in persons and b < max(g[1] for g in groups.values()) - 300):
+                warnings.append({"code": "partial", "message": f"{names[k]} started late or stopped early, so it doesn't cover the whole recording."})
         out_srcs = []
         for s in srcs:
             sy = syncs.get(s["id"])
@@ -281,6 +295,9 @@ class Job:
         persons = [str(x) for x in sp["persons"]]
         syncs = {s["id"]: s["sync"] for s in an["sources"] if s.get("sync")}
         infos = an["media"]
+        now = {(s["id"], s["kind"], s.get("owner"), s.get("angle")) for s in self.sources()}
+        if now != {(k, v["kind"], v["owner"], v["angle"]) for k, v in an["src_index"].items()}:
+            raise ValueError("The files changed, or this project was analyzed by an older PodCut. Go to People & Files and press Re-analyze.")
         trim = self.p.get("trim") or {}
         start = float(trim.get("start", an["show"]["start"]))
         end = float(trim.get("end", an["show"]["end"]))
@@ -306,7 +323,8 @@ class Job:
 
         self.stage("cuts", "Removing silences")
         kept = cuts.kept_ranges(active, energy, t0, (start, end), real, self.s["cut_silences"], self.s["min_silence"],
-                                self.s["pad"], cut_breaks)
+                                self.s["pad"], cut_breaks,
+                                keep_breaks=[b for i, b in enumerate(an["breaks"]) if i in keep_breaks])
         if not kept:
             raise ValueError("Nothing left after trimming. Widen the start/end points.")
         km = cuts.out_to_master(kept)
@@ -365,6 +383,7 @@ class Job:
                                     "comment": "Consider B-roll or a cut here"})
         else:
             shots = director.direct(angles, persons, held, group, exch, inv, avail, bad, self.s, cut_steps)
+            director.snap_to_joins(shots, km[2][1:])
             # moments where every option looked bad: flag for a human look
             for sh in shots:
                 ai = next(i for i, a in enumerate(angles) if a["id"] == sh["angle"])
@@ -382,6 +401,8 @@ class Job:
 
         self.stage("export", "Writing the Premiere timeline")
         export_paths = {}
+        export_infos = dict(infos)
+        audio_syncs = {s["id"]: s.get("audio_sync") or s["sync"] for s in an["sources"] if s.get("sync")}
         mics = []
         media_dir = os.path.join(self.export_dir, "PodCut Media")
         for person in self.p.get("people", []):
@@ -391,20 +412,26 @@ class Job:
                 sid_ = "s" + _h(m["path"], m.get("channel", "mix"))
                 if sid_ not in syncs:
                     continue
-                info = infos[m["path"]]
+                info, ch, fp = infos[m["path"]], m.get("channel", "mix"), an["src_index"][sid_]["fp"]
+                if ch != "mix":
+                    # one side of a stereo recorder: its own mono file, so two people on one file stay separate
+                    wav = self._split_channel(m["path"], ch, media_dir, fp)
+                    export_infos[wav] = dict(info, path=wav, has_video=False, channels=1)
+                    parts.append((wav, audio_syncs[sid_], info["duration"]))
+                    continue
                 parts.append((m["path"], syncs[sid_], info["duration"]))
-                if self.s["premiere_safe_copies"] and (m.get("channel", "mix") != "mix" or media.premiere_unsafe(info)):
-                    export_paths[m["path"]] = self._mono_or_rewrap(m["path"], m.get("channel", "mix"), media_dir, info)
+                if self.s["premiere_safe_copies"] and media.premiere_unsafe(info):
+                    export_paths[m["path"]] = media.rewrap_for_premiere(m["path"], media_dir, info, fp)
             if parts:
                 mics.append((f"{person['name']} mic", parts))
         if self.s["premiere_safe_copies"]:
             for ang in angles:
-                for path, *_ in parts_by_angle[ang["id"]]:
+                for path, _, _, _, fp in parts_by_angle[ang["id"]]:
                     if media.premiere_unsafe(infos[path]):
-                        export_paths[path] = media.rewrap_for_premiere(path, media_dir, infos[path])
+                        export_paths[path] = media.rewrap_for_premiere(path, media_dir, infos[path], fp)
         ang_map = {a["id"]: {"name": a["name"], "parts": [(x[0], x[1], x[2]) for x in parts_by_angle[a["id"]]]} for a in angles}
         name = self.p.get("name") or "PodCut edit"
-        xml, frames = export_xml.build_xml(name, seq_fps, W, H, infos, kept, shots, ang_map, mics, markers,
+        xml, frames = export_xml.build_xml(name, seq_fps, W, H, export_infos, kept, shots, ang_map, mics, markers,
                                            "cut" if talking else self.s["export_style"],
                                            self.s["punch_in"] if talking else None, export_paths)
         xml_path = os.path.join(self.export_dir, _safe(name) + ".xml")
@@ -415,21 +442,38 @@ class Job:
         share = {}
         for sh in shots:
             share[sh["angle"]] = share.get(sh["angle"], 0) + sh["end"] - sh["start"]
-        result = {"xml": xml_path, "kept": kept, "shots": shots, "markers": markers, "seq_fps": seq_fps,
+        clock = an["speech_file"]  # same files, same sync: master times still mean the same moments
+        self._carry_shorts(self.load("result.json"), kept, clock)
+        result = {"xml": xml_path, "clock": clock, "kept": kept, "shots": shots, "markers": markers, "seq_fps": seq_fps,
                   "width": W, "height": H, "final_duration": total_out, "original_duration": end - start,
                   "silences_removed": max(0, len(kept) - 1), "switches": max(0, len(shots) - 1),
                   "angle_share": {k: round(v / max(total_out, 1e-6), 3) for k, v in share.items()},
                   "angles": [{"id": a["id"], "name": a["name"], "kind": a["kind"], "shows": a["shows"]} for a in angles],
-                  "persons": persons, "frames": frames}
+                  "persons": persons, "frames": frames,
+                  "export": {"paths": export_paths, "mics": mics, "mono": {k: v for k, v in export_infos.items() if k not in infos}}}
         self.save("result.json", result)
         self.emit("done", stage="build", result=self._file("result.json"), xml=xml_path)
         return result
 
-    def _mono_or_rewrap(self, path, channel, out_dir, info):
-        if channel == "mix":
-            return media.rewrap_for_premiere(path, out_dir, info)
+    def _carry_shorts(self, old, kept, clock):
+        """Shorts are stored in final-cut time. After a rebuild, move them to where the same words are now."""
+        store = self.load("shorts.json")
+        if not store or not old:
+            return
+        items = []
+        if old.get("clock", clock) == clock:
+            before = cuts.out_to_master([tuple(k) for k in old["kept"]])
+            for it in store["items"]:
+                (a, b), _ = cuts.master_at(np.array([it["start"], it["end"] - 1e-3]), before)
+                a, b = round(cuts.out_at(float(a), kept), 2), round(cuts.out_at(float(b) + 1e-3, kept), 2)
+                if b - a >= 0.5 * it["duration"]:  # otherwise most of it was cut out of the show
+                    items.append(dict(it, start=a, end=b, duration=round(b - a, 2)))
+        store["items"] = items
+        self.save("shorts.json", store)
+
+    def _split_channel(self, path, channel, out_dir, fp):
         os.makedirs(out_dir, exist_ok=True)
-        out = os.path.join(out_dir, f"{os.path.splitext(os.path.basename(path))[0]}_{channel}.wav")
+        out = os.path.join(out_dir, f"{os.path.splitext(os.path.basename(path))[0]}_{channel}_{fp[:6]}.wav")
         if not os.path.exists(out):
             import subprocess
             pan = "pan=mono|c0=c0" if channel == "left" else "pan=mono|c0=c1"
@@ -442,4 +486,5 @@ class Job:
 
 
 def _safe(name):
-    return "".join(c if c.isalnum() or c in " -_." else "_" for c in name).strip() or "PodCut edit"
+    """File name from a title. Combining marks stay, or Bangla vowel signs would turn into underscores."""
+    return "".join(c if c.isalnum() or c in " -_." or unicodedata.category(c)[0] == "M" else "_" for c in name).strip() or "PodCut edit"

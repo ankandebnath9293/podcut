@@ -49,6 +49,8 @@ class Fake(BaseHTTPRequestHandler):
             out = {"segments": segs}
         else:
             prompt = parts[0]["text"]
+            if "OK" in prompt:
+                return self._json({"candidates": [{"content": {"parts": [{"text": "OK"}]}}]})
             CALLS.append(("shorts", prompt))
             if "none" in prompt.split("already-suggested ranges:")[1][:10]:
                 out = {"shorts": [{"title": "Big idea", "hook": "এটা বাক্য 1", "start": 6, "end": 40, "category": "valuable", "score": 8, "why": "clear advice"},

@@ -3,7 +3,11 @@ name: build
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: build-${{ github.ref }}
@@ -15,6 +19,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -26,12 +32,14 @@ jobs:
     needs: engine-tests
     runs-on: macos-15
     timeout-minutes: 40
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Build PodCut.app
-        run: VERSION=1.0.0 BUILD_NUM=${{ github.run_number }} bash scripts/build_app.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: VERSION=1.0.1 BUILD_NUM=${{ github.run_number }} bash scripts/build_app.sh
       - name: Engine self-test with the bundled Python, ffmpeg and Apple Vision
         run: |
           RES=build/PodCut.app/Contents/Resources
@@ -58,6 +66,7 @@ jobs:
           compression-level: 0
 
   publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'  # test builds never replace the release
     needs: mac-app
     uses: ./.github/workflows/publish.yml
     with:

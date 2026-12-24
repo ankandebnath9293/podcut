@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ProjectView: View {
@@ -28,6 +29,7 @@ struct ProjectView: View {
         }
         .onAppear(perform: refresh)
         .onChange(of: project) { _, new in store.save(new) }
+        .onChange(of: engine.running) { _, running in if !running { reload() } }
     }
 
     private var header: some View {
@@ -37,43 +39,56 @@ struct ProjectView: View {
                 .font(.title2.weight(.bold))
                 .frame(maxWidth: 320)
             Spacer()
-            StepBar(tab: $tab, step: project.step)
+            StepBar(tab: $tab, step: project.isStale ? 0 : project.step)
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
     }
 
-    private func refresh() {
+    /// The engine's files are the truth: read them again whenever a job ends, whichever screen started it.
+    private func reload() {
         analysis = store.analysis(project)
         result = store.result(project)
+    }
+
+    private func refresh() {
+        reload()
         if project.step >= 2 && result == nil { project.step = analysis == nil ? 0 : 1 }
         if project.step >= 1 && analysis == nil { project.step = 0 }
-        tab = min(project.step, 2)
+        if project.step >= 1 && project.analyzedInputs == nil { project.analyzedInputs = project.inputKey }
+        tab = project.isStale ? 0 : min(project.step, 2)
     }
 
     private func startAnalysis() {
-        if project.exportDir == nil { project.exportDir = store.defaultExportDir(project) }
-        project.trim = nil
-        project.keepBreaks = []
+        project.exportDir = store.defaultExportDir(project)  // the footage may have moved to another drive
         store.save(project)
-        engine.run(["analyze", store.path(for: project)], label: "Starting", cacheDir: store.cacheDir(for: project)) { done in
+        let id = project.id, key = project.inputKey, before = store.analysis(project)
+        engine.run(["analyze", store.path(for: project)], label: "Starting", project: project.name,
+                   cacheDir: store.cacheDir(for: project)) { [store] done in
             guard done != nil else { return }
-            analysis = store.analysis(project)
-            if analysis != nil {
-                project.step = 1
-                tab = 1
+            store.update(id) { p in
+                // the chosen start, end and breaks only still fit if the files and the shared clock are the same
+                let after = store.analysis(p)
+                let sameClock = before != nil && after != nil && abs(before!.t0 - after!.t0) < 0.05 && abs(before!.t1 - after!.t1) < 0.05
+                if p.analyzedInputs != key || !sameClock {
+                    p.trim = nil
+                    p.keepBreaks = []
+                }
+                p.analyzedInputs = key
+                p.step = 1
             }
+            tab = 1
         }
     }
 
     private func startBuild() {
+        project.exportDir = store.defaultExportDir(project)
         store.save(project)
-        engine.run(["build", store.path(for: project)], label: "Building the edit", cacheDir: store.cacheDir(for: project)) { done in
+        let id = project.id
+        engine.run(["build", store.path(for: project)], label: "Building the edit", project: project.name,
+                   cacheDir: store.cacheDir(for: project)) { [store] done in
             guard done != nil else { return }
-            result = store.result(project)
-            if result != nil {
-                project.step = 2
-                tab = 2
-            }
+            store.update(id) { $0.step = 2 }
+            tab = 2
         }
     }
 }
@@ -91,7 +106,7 @@ struct StepBar: View {
                     HStack(spacing: 6) {
                         ZStack {
                             Circle().fill(tab == i ? Theme.accent : Color.secondary.opacity(0.18)).frame(width: 22, height: 22)
-                            Text("\(i + 1)").font(.caption.weight(.bold)).foregroundStyle(tab == i ? Color.black.opacity(0.8) : Color.primary)
+                            Text("\(i + 1)").font(.caption.weight(.bold)).foregroundStyle(tab == i ? Color(nsColor: .windowBackgroundColor) : Color.primary)
                         }
                         Text(titles[i]).font(.callout.weight(tab == i ? .semibold : .regular))
                     }
@@ -118,7 +133,7 @@ struct JobBanner: View {
             if engine.running {
                 HStack(spacing: 12) {
                     ProgressView().controlSize(.small)
-                    Text(engine.paused ? "Paused" : engine.stageLabel).font(.callout.weight(.medium))
+                    Text((engine.projectName.isEmpty ? "" : engine.projectName + ": ") + (engine.paused ? "Paused" : engine.stageLabel)).font(.callout.weight(.medium))
                     Spacer()
                     Text("\(Int(engine.progress * 100))%").monospacedDigit().foregroundStyle(.secondary)
                     Button(engine.paused ? "Resume" : "Pause") { engine.togglePause() }

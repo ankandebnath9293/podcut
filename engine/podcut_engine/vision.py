@@ -5,6 +5,7 @@ motion is measured, so the director falls back to audio-only decisions."""
 import numpy as np
 
 try:  # pyobjc, bundled in the Mac app
+    import objc
     import Quartz
     import Vision
     from Foundation import NSData
@@ -38,6 +39,11 @@ class FrameAnalyzer:
         out = {"faces": [], "hands": [], "motion_map": motion}
         if not HAVE_VISION:
             return out
+        with objc.autorelease_pool():  # worker threads have none, so every frame would stay in memory until the end
+            self._look(rgb, out)
+        return out
+
+    def _look(self, rgb, out):
         try:
             img = self._cgimage(rgb)
             handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(img, {})
@@ -46,7 +52,7 @@ class FrameAnalyzer:
             hp.setMaximumHandCount_(6)
             ok, _err = handler.performRequests_error_([fr, hp], None)
             if not ok:
-                return out
+                return
             faces = list(fr.results() or [])
             quals = [None] * len(faces)
             if faces:
@@ -73,7 +79,6 @@ class FrameAnalyzer:
                         out["hands"].append([float(loc.x), float(1 - loc.y)])
         except Exception:
             pass  # a single bad frame must never stop the job
-        return out
 
 
 def _assign_faces(samples, n_people):

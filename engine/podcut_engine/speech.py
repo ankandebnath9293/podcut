@@ -124,8 +124,11 @@ def detect_parts(persons, parts, t0, n, margin_db=6.0, on_progress=None):
         for j in range(P):
             if i == j:
                 continue
-            alone = strong & ~np.any(np.delete(cand, i, axis=0) & (np.delete(snr, i, axis=0) > np.delete(on, i, axis=0) + 6), axis=0)
+            others = np.delete(snr, i, axis=0)
+            alone = strong & ~np.any(np.delete(cand, i, axis=0) & (others > np.delete(on, i, axis=0) + 6), axis=0)
             sel = alone & present[j]
+            if sel.sum() <= 200:  # strong bleed: nobody ever looks "quiet", so take frames where i is clearly the closest mic
+                sel = strong & np.all(snr[i] - others > 4, axis=0) & present[j]
             if sel.sum() > 200:
                 bleed[i, j] = float(np.percentile(Lf[j][sel] - Lf[i][sel], 80))
     active = cand.copy()

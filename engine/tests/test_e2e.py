@@ -85,7 +85,7 @@ def test_full_pipeline(footage, tmp_path):
             out_t = start / FPS
             T, _ = cuts.master_at(np.array([out_t + 1e-6]), km)
             if "PodCut Media" in path:  # Premiere-safe rewrap of an MKV/FLAC: same timeline as the original
-                stem = os.path.splitext(os.path.basename(path))[0]
+                stem = os.path.splitext(os.path.basename(path))[0].rsplit("_", 1)[0]
                 path = next(k for k in truth if os.path.splitext(os.path.basename(k))[0] == stem)
             tr = truth[path]
             master_true = T[0] + truth[ref_path]["start"]

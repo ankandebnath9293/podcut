@@ -4,6 +4,7 @@ Shorts flow: the app asks for N suggestions of a type (valuable / viral / both).
 transcript and proposes clips as script only. The editor approves or rejects each; 'more' asks again,
 excluding everything already suggested. Approved clips are rendered as finished 9:16 MP4s cropped on the
 speaker's face, plus SRT captions and an editable Premiere sequence."""
+import hashlib
 import json
 import os
 import re
@@ -14,21 +15,18 @@ import numpy as np
 
 from . import cuts, export_xml, media, speech, vision
 from . import sync as syncmod
-from .gemini import Gemini, GeminiError
+from .gemini import Gemini, GeminiError, GeminiTruncated
 
 CHUNK_S = 600.0
 
 
-def _fmt(t):
-    m, s = divmod(max(0.0, t), 60)
-    return f"{int(m):02d}:{s:05.2f}"
+def _h(*parts):
+    return hashlib.sha1("|".join(map(str, parts)).encode()).hexdigest()[:12]
 
 
 def _srt_time(t):
-    t = max(0.0, t)
-    h, r = divmod(t, 3600)
-    m, s = divmod(r, 60)
-    return f"{int(h):02d}:{int(m):02d}:{int(s):02d},{int(round((s - int(s)) * 1000)) % 1000:03d}"
+    ms = int(round(max(0.0, t) * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
 def write_srt(path, segs, offset=0.0):
@@ -45,6 +43,8 @@ class Shorts:
         self.an = job.load("analysis.json")
         if not self.res or not self.an:
             raise ValueError("Build the edit first; the transcript is made from the final cut.")
+        if "export" not in self.res:
+            raise ValueError("This edit was built with an older PodCut. Press Rebuild in Review & Export, then try again.")
         self.km = cuts.out_to_master([tuple(k) for k in self.res["kept"]])
 
     # ---------- transcript ----------
@@ -77,8 +77,12 @@ class Shorts:
 
     def transcribe(self, language="Bangla"):
         job = self.job
+        key = _h(self.res.get("clock"), json.dumps(self.res["kept"]), language)
+        srt = os.path.join(job.export_dir, export_xml_name(job) + ".srt")
         cached = job.load("transcript.json")
-        if cached and cached.get("xml") == self.res["xml"] and cached.get("frames") == self.res["frames"]:
+        if cached and cached.get("key") == key:
+            if not os.path.exists(srt):
+                write_srt(srt, cached["segments"])
             return cached
         job.stage("transcribe", "Making the transcript with Gemini")
         audio = self._mix_output_audio()
@@ -88,39 +92,58 @@ class Shorts:
         while total - bounds[-1] > CHUNK_S * 1.2:
             bounds.append(self._quiet_near(audio, bounds[-1] + CHUNK_S))
         bounds.append(total)
-        people = {p["id"]: p["name"] for p in job.p.get("people", [])}
+        # finished chunks are kept, so a rate limit or lost connection never costs the free quota twice
+        part = job.load("transcript_parts.json")
+        done = part["chunks"] if part and part.get("key") == key else {}
+        segs = []
+        for ci, (a, b) in enumerate(zip(bounds[:-1], bounds[1:])):
+            if str(ci) not in done:
+                done[str(ci)] = self._transcribe_chunk(audio, a, b, language)
+                job.save("transcript_parts.json", {"key": key, "chunks": done})
+            segs += done[str(ci)]
+            job.progress("transcribe", (ci + 1) / (len(bounds) - 1))
+        segs = self._snap_and_label(segs)
+        if not segs:
+            raise GeminiError("Gemini returned an empty transcript. Check that the mics have speech, then try again.")
+        tx = {"key": key, "segments": segs}
+        job.save("transcript.json", tx)
+        write_srt(srt, segs)
+        return tx
+
+    def _transcribe_chunk(self, audio, a, b, language):
+        sr = media.AUDIO_SR
+        people = [p["name"] for p in self.job.p.get("people", [])]
         schema = {"type": "OBJECT", "properties": {"segments": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
             "start": {"type": "NUMBER"}, "end": {"type": "NUMBER"}, "text": {"type": "STRING"}},
             "required": ["start", "end", "text"]}}}, "required": ["segments"]}
-        segs = []
-        tmpd = tempfile.mkdtemp(prefix="podcut_tx_")
-        for ci, (a, b) in enumerate(zip(bounds[:-1], bounds[1:])):
-            path = os.path.join(tmpd, f"chunk{ci}.flac")
-            chunk = audio[int(a * sr):int(b * sr)]
+        prompt = (f"Transcribe this podcast audio verbatim. The language is mostly {language}; write {language} "
+                  f"in its own script and keep English words in English. Speakers: {', '.join(people)}. "
+                  "Keep filler words (like উম, আ, মানে, আসলে) exactly as spoken. Split into sentence-sized segments "
+                  "of at most 12 seconds. start and end are seconds from the beginning of THIS audio file.")
+        with tempfile.TemporaryDirectory(prefix="tmp_", dir=self.job.cache) as tmpd:
+            path = os.path.join(tmpd, "chunk.flac")
             subprocess.run([media.tool("ffmpeg"), "-nostdin", "-v", "error", "-y", "-f", "f32le", "-ar", str(sr), "-ac", "1",
-                            "-i", "pipe:0", "-c:a", "flac", path], input=chunk.tobytes(), check=True)
+                            "-i", "pipe:0", "-c:a", "flac", path], input=audio[int(a * sr):int(b * sr)].tobytes(), check=True)
             uri, name = self.g.upload(path, "audio/flac")
-            prompt = (f"Transcribe this podcast audio verbatim. The language is mostly {language}; write {language} "
-                      f"in its own script and keep English words in English. Speakers: {', '.join(people.values())}. "
-                      "Keep filler words (like উম, আ, মানে, আসলে) exactly as spoken. Split into sentence-sized segments "
-                      "of at most 12 seconds. start and end are seconds from the beginning of THIS audio file.")
-            res = self.g.generate_json([{"file_data": {"mime_type": "audio/flac", "file_uri": uri}}, {"text": prompt}],
-                                       schema, temperature=0.0)
+        try:
+            res = self.g.generate_json([{"file_data": {"mime_type": "audio/flac", "file_uri": uri}}, {"text": prompt}], schema)
+        except GeminiTruncated:
+            if b - a < 120:
+                raise
+            mid = self._quiet_near(audio, (a + b) / 2, search=20.0)
+            return self._transcribe_chunk(audio, a, mid, language) + self._transcribe_chunk(audio, mid, b, language)
+        finally:
             self.g.delete(name)
-            for sg in res.get("segments", []):
-                try:
-                    s0, s1 = float(sg["start"]) + a, float(sg["end"]) + a
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if s1 > s0 and sg.get("text", "").strip():
-                    segs.append({"start": max(a, s0), "end": min(b, s1), "text": sg["text"].strip()})
-            job.progress("transcribe", (ci + 1) / (len(bounds) - 1))
-            os.remove(path)
-        segs = self._snap_and_label(segs)
-        tx = {"xml": self.res["xml"], "frames": self.res["frames"], "segments": segs}
-        job.save("transcript.json", tx)
-        write_srt(os.path.join(job.export_dir, export_xml_name(job) + ".srt"), segs)
-        return tx
+        segs = []
+        for sg in res.get("segments", []):
+            try:
+                s0, s1, text = float(sg["start"]) + a, float(sg["end"]) + a, str(sg["text"]).strip()
+            except (KeyError, TypeError, ValueError):
+                continue
+            s0, s1 = max(a, s0), min(b, s1)
+            if s1 > s0 and text:
+                segs.append({"start": s0, "end": s1, "text": text})
+        return segs
 
     def _quiet_near(self, audio, t, search=60.0):
         sr = media.AUDIO_SR
@@ -191,7 +214,7 @@ class Shorts:
             "why": {"type": "STRING"}}, "required": ["title", "start", "end", "category", "score", "why"]}}},
             "required": ["shorts"]}
         job.stage("shorts", "Finding Shorts with Gemini")
-        res = self.g.generate_json([{"text": prompt}], schema, temperature=0.7)
+        res = self.g.generate_json([{"text": prompt}], schema)
         new = []
         segs = tx["segments"]
         nxt = max([it["n"] for it in store["items"]] + [0]) + 1
@@ -209,6 +232,7 @@ class Shorts:
             nxt += 1
             taken.append((a, b))
             new.append(item)
+        store = job.load("shorts.json", {"items": []})  # approvals clicked while Gemini was thinking
         store["items"].extend(new)
         job.save("shorts.json", store)
         job.emit("done", stage="shorts_suggest", result=job._file("shorts.json"), added=len(new))
@@ -247,10 +271,6 @@ class Shorts:
         syncs = {s["id"]: s["sync"] for s in an["sources"] if s.get("sync")}
         infos = an["media"]
         angles = {a["id"]: a for a in res["angles"]}
-        cam_parts = {}
-        for sid, m in an["src_index"].items():
-            if m["kind"] == "camera" and sid in syncs:
-                cam_parts.setdefault(m["angle"], []).append((m["path"], syncs[sid], infos[m["path"]]["duration"], sid, m["fp"]))
         mic_parts = [(m["path"], syncs[sid], infos[m["path"]]["duration"], m["channel"]) for sid, m in an["src_index"].items()
                      if m["kind"] == "mic" and sid in syncs]
         sp = np.load(job._file(an["speech_file"]))
@@ -259,41 +279,36 @@ class Shorts:
         produced = []
         for k, it in enumerate(items):
             job.stage("render", f"Rendering Short {k + 1} of {len(items)}")
-            pieces = self._short_pieces(it["start"], it["end"], res["shots"], angles, cam_parts, active, t0, persons)
+            clips = self._clips(self._short_pieces(it["start"], it["end"], res["shots"], angles, active, t0, persons))
             base = os.path.join(out_dir, f"{it['n']:02d} {_slug(it['title'])}")
-            self._render_mp4(base + ".mp4", pieces, mic_parts, infos, lambda v: job.progress("render", (k + v) / len(items)))
-            self._vertical_xml(base + ".xml", it, pieces, infos)
+            self._render_mp4(base + ".mp4", clips, mic_parts, infos, lambda v: job.progress("render", (k + v) / len(items)))
+            self._vertical_xml(base + ".xml", it, clips, infos)
             write_srt(base + ".srt", [s for s in tx["segments"] if s["end"] > it["start"] and s["start"] < it["end"]],
                       offset=it["start"])
-            it["status"] = "rendered"
-            it["file"] = base + ".mp4"
             produced.append(base + ".mp4")
-        job.save("shorts.json", store)
+            fresh = job.load("shorts.json", store)  # keep approvals clicked while this was rendering
+            for x in fresh["items"]:
+                if x["n"] == it["n"]:
+                    x.update(status="rendered", file=base + ".mp4")
+            job.save("shorts.json", fresh)
         job.emit("done", stage="shorts_render", files=produced)
         return produced
 
-    def _vertical_xml(self, path, it, pieces, infos):
+    def _vertical_xml(self, path, it, clips, infos):
         """Editable 9:16 Premiere sequence of the Short (scaled to fill height; nudge position or use Auto Reframe)."""
-        an, res = self.an, self.res
-        angles = {}
-        for pc in pieces:
-            angles.setdefault(pc["angle"], {"name": pc["angle"], "parts": [(p, s, d) for p, s, d, _, _ in self._cam(pc["angle"])]})
-        kept, shots, pos = [], [], 0.0
-        for pc in pieces:
-            kept.append((pc["T"], pc["T"] + pc["dur"]))
-            shots.append({"start": pos, "end": pos + pc["dur"], "angle": pc["angle"]})
-            pos += pc["dur"]
-        first = angles[pieces[0]["angle"]]["parts"][0][0]
-        H = infos[first].get("height") or 1080
-        syncs = {s["id"]: s["sync"] for s in an["sources"] if s.get("sync")}
-        mics = [(f"{m.get('owner') or 'mic'}", [(m["path"], syncs[sid], infos[m["path"]]["duration"])])
-                for sid, m in an["src_index"].items() if m["kind"] == "mic" and sid in syncs]
-        xml, _ = export_xml.build_xml(it["title"] or f"Short {it['n']}", res["seq_fps"], 1080, 1920, infos, kept, shots,
-                                      angles, mics, style="cut", scale_all=round(1920 / H * 100, 2))
+        res, angles, kept, shots, pos = self.res, {}, [], [], 0.0
+        for c in clips:
+            angles.setdefault(c["angle"], {"name": c["angle"], "parts": [(p, s, d) for p, s, d, _, _ in self._cam(c["angle"])]})
+            kept.append((c["T"], c["T"] + c["dur"]))
+            shots.append({"start": pos, "end": pos + c["dur"], "angle": c["angle"]})
+            pos += c["dur"]
+        ex = res["export"]  # same Premiere-safe copies and mono mics as the main timeline
+        xml, _ = export_xml.build_xml(it["title"] or f"Short {it['n']}", res["seq_fps"], 1080, 1920, {**infos, **ex["mono"]},
+                                      kept, shots, angles, ex["mics"], style="cut", export_paths=ex["paths"], fill=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(xml)
 
-    def _short_pieces(self, a, b, shots, angles, cam_parts, active, t0, persons):
+    def _short_pieces(self, a, b, shots, angles, active, t0, persons):
         """Vertical needs close shots: wides/two-shots become the speaker's solo when there is one; otherwise
         the wide is cropped around the speaker's face."""
         out = []
@@ -320,7 +335,7 @@ class Shorts:
                 seg_end_out = self.km[2][i] + self.km[1][i]
                 pe = min(e, seg_end_out)
                 Tt, _ = cuts.master_at(np.array([t]), self.km)
-                out.append({"T": float(Tt[0]), "dur": pe - t, "angle": target["id"], "speaker": spk,
+                out.append({"T": float(Tt[0]), "dur": pe - t, "angle": target["id"], "edit_angle": ang["id"], "speaker": spk,
                             "shows": target["shows"], "solo": target["kind"] == "solo"})
                 t = pe
         return [p for p in out if p["dur"] > 0.02]
@@ -352,50 +367,80 @@ class Shorts:
                 xs.append(f[0] + f[2] / 2)
         return float(np.median(xs)) if xs else (0.5 if centers is None or speaker not in shows else float(centers[shows.index(speaker)]))
 
-    def _render_mp4(self, out, pieces, mic_parts, infos, prog):
-        tmp = tempfile.mkdtemp(prefix="podcut_short_")
+    def _clips(self, pieces):
+        """Pieces as real camera clips: follows split camera files, and when the chosen camera wasn't rolling
+        uses the angle from the edit or any other that was."""
+        out = []
+        for pc in pieces:
+            order = [pc["angle"], pc["edit_angle"]] + [a["id"] for a in self.res["angles"]]
+            T, end = pc["T"], pc["T"] + pc["dur"]
+            while end - T > 1e-3:
+                hit = None
+                for aid in order:
+                    for p, s, d, sid, fp in self._cam(aid):
+                        a, b = syncmod.to_master(0, s["offset"], s["drift"]), syncmod.to_master(d, s["offset"], s["drift"])
+                        if a <= T < b - 0.02:
+                            hit = (aid, p, s, sid, fp, b)
+                            break
+                    if hit:
+                        break
+                if not hit:
+                    raise media.MediaError("No camera was recording during part of this Short. Reject it and pick another.")
+                aid, p, s, sid, fp, b = hit
+                e = min(end, b)
+                ang = next(x for x in self.res["angles"] if x["id"] == aid)
+                out.append(dict(pc, T=T, dur=e - T, angle=aid, shows=ang["shows"], solo=ang["kind"] == "solo",
+                                path=p, sync=s, sid=sid, fp=fp))
+                T = e
+        # whole frames counted from the start, so picture, sound and the XML never drift apart
+        fps, pos = export_xml.rate_of(self.res["seq_fps"])[2], 0.0
+        for c in out:
+            f0 = int(round(pos * fps))
+            pos += c["dur"]
+            c["frames"] = int(round(pos * fps)) - f0
+            c["dur"] = c["frames"] / fps
+        return [c for c in out if c["frames"] > 0]
+
+    def _render_mp4(self, out, clips, mic_parts, infos, prog):
         ff = media.tool("ffmpeg")
         venc = ["-c:v", "h264_videotoolbox", "-b:v", "16M"] if _has_encoder("h264_videotoolbox") else \
             ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]
-        listfile = os.path.join(tmp, "list.txt")
-        with open(listfile, "w") as lf:
-            for i, pc in enumerate(pieces):
-                parts = [(p, s, d, sid, fp) for (p, s, d, sid, fp) in self._cam(pc["angle"])]
-                hit = None
-                for p, s, d, sid, fp in parts:
-                    lt = syncmod.to_local(pc["T"], s["offset"], s["drift"])
-                    if 0 <= lt < d:
-                        hit = (p, s, sid, fp, lt)
-                        break
-                if hit is None:
-                    continue
-                p, s, sid, fp, lt = hit
-                info = infos[p]
-                W, H = info["width"], info["height"]
-                cw = min(W, int(round(H * 9 / 16 / 2)) * 2)
-                fx = self._face_x(p, s, sid, fp, pc["T"], pc["dur"], pc["shows"], pc["speaker"], pc["solo"])
-                x = int(np.clip(fx * W - cw / 2, 0, W - cw))
-                seg = os.path.join(tmp, f"v{i:04d}.mp4")
-                vf = f"crop={cw}:{H}:{x}:0,scale=1080:1920:flags=lanczos,setsar=1,fps={info.get('fps') or 30}"
-                r = subprocess.run([ff, "-nostdin", "-v", "error", "-y", "-ss", f"{lt:.4f}", "-i", p, "-t", f"{pc['dur']:.4f}",
-                                    "-an", "-vf", vf, *venc, "-pix_fmt", "yuv420p", seg], capture_output=True, text=True)
-                if r.returncode != 0:
-                    raise media.MediaError(f"Rendering a Short failed: {r.stderr[-300:]}")
-                lf.write(f"file '{seg}'\n")
-                prog(0.8 * (i + 1) / max(1, len(pieces)))
-        vcat = os.path.join(tmp, "video.mp4")
-        subprocess.run([ff, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listfile, "-c", "copy", vcat],
-                       check=True, capture_output=True)
-        # audio: every mic, same pieces, mixed and loudness-normalised for phones (-14 LUFS)
-        wav = os.path.join(tmp, "audio.wav")
-        self._mix_mics_wav(wav, pieces, mic_parts, infos)
-        r = subprocess.run([ff, "-nostdin", "-v", "error", "-y", "-i", vcat, "-i", wav, "-map", "0:v", "-map", "1:a",
-                            "-c:v", "copy", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "256k",
-                            "-ar", "48000", "-shortest", "-movflags", "+faststart", out + ".part.mp4"],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            raise media.MediaError(f"Finishing a Short failed: {r.stderr[-300:]}")
-        os.replace(out + ".part.mp4", out)
+        tb, ntsc, fps = export_xml.rate_of(self.res["seq_fps"])
+        rate = f"{tb * 1000}/1001" if ntsc else str(tb)
+        with tempfile.TemporaryDirectory(prefix="tmp_", dir=self.job.cache) as tmp:
+            listfile = os.path.join(tmp, "list.txt")
+            with open(listfile, "w") as lf:
+                for i, c in enumerate(clips):
+                    lt = max(0.0, syncmod.to_local(c["T"], c["sync"]["offset"], c["sync"]["drift"]))
+                    W, H = infos[c["path"]]["width"], infos[c["path"]]["height"]
+                    cw = min(W, int(round(H * 9 / 16 / 2)) * 2)
+                    fx = self._face_x(c["path"], c["sync"], c["sid"], c["fp"], c["T"], c["dur"], c["shows"], c["speaker"], c["solo"])
+                    x = int(np.clip(fx * W - cw / 2, 0, W - cw))
+                    seg = os.path.join(tmp, f"v{i:04d}.mp4")
+                    vf = (f"crop={cw}:{H}:{x}:0,scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
+                          f"crop=1080:1920,setsar=1,fps={rate},tpad=stop_mode=clone:stop_duration=1")
+                    r = subprocess.run([ff, "-nostdin", "-v", "error", "-y", "-ss", f"{lt:.4f}", "-t", f"{c['dur'] + 0.1:.4f}",
+                                        "-i", c["path"], "-an", "-vf", vf, "-frames:v", str(c["frames"]), *venc,
+                                        "-pix_fmt", "yuv420p", seg], capture_output=True, text=True)
+                    if r.returncode != 0:
+                        raise media.MediaError(f"Rendering a Short from {os.path.basename(c['path'])} failed: {r.stderr[-300:]}")
+                    lf.write(f"file '{seg}'\n")
+                    prog(0.8 * (i + 1) / len(clips))
+            vcat = os.path.join(tmp, "video.mp4")
+            r = subprocess.run([ff, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listfile, "-c", "copy",
+                                vcat], capture_output=True, text=True)
+            if r.returncode != 0:
+                raise media.MediaError(f"Joining a Short failed: {r.stderr[-300:]}")
+            # audio: every mic, same clips, mixed and loudness-normalised for phones (-14 LUFS)
+            wav = os.path.join(tmp, "audio.wav")
+            self._mix_mics_wav(wav, clips, mic_parts, fps)
+            r = subprocess.run([ff, "-nostdin", "-v", "error", "-y", "-i", vcat, "-i", wav, "-map", "0:v", "-map", "1:a",
+                                "-c:v", "copy", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "256k",
+                                "-ar", "48000", "-shortest", "-movflags", "+faststart", out + ".part.mp4"],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise media.MediaError(f"Finishing a Short failed: {r.stderr[-300:]}")
+            os.replace(out + ".part.mp4", out)
         prog(1.0)
 
     def _cam(self, angle_id):
@@ -404,28 +449,34 @@ class Shorts:
         return [(m["path"], syncs[sid], an["media"][m["path"]]["duration"], sid, m["fp"])
                 for sid, m in an["src_index"].items() if m["kind"] == "camera" and m["angle"] == angle_id and sid in syncs]
 
-    def _mix_mics_wav(self, wav, pieces, mic_parts, infos):
+    def _mix_mics_wav(self, wav, clips, mic_parts, fps):
         sr = 48000
-        total = int(sum(p["dur"] for p in pieces) * sr) + sr
+        total = int(round(sum(c["frames"] for c in clips) / fps * sr))
         mix = np.zeros(total, np.float32)
         ff = media.tool("ffmpeg")
         for path, sy, dur, ch in mic_parts:
-            pos = 0
-            for pc in pieces:
-                lt = syncmod.to_local(pc["T"], sy["offset"], sy["drift"])
-                n = int(pc["dur"] * sr)
-                if 0 <= lt < dur:
-                    af = {"left": ["-af", "pan=mono|c0=c0"], "right": ["-af", "pan=mono|c0=c1"]}.get(ch, ["-ac", "1"])
-                    r = subprocess.run([ff, "-nostdin", "-v", "error", "-ss", f"{lt:.4f}", "-i", path, "-t", f"{pc['dur']:.4f}",
-                                        "-map", "0:a:0", *af, "-ar", str(sr), "-f", "f32le", "pipe:1"], capture_output=True)
-                    x = np.frombuffer(r.stdout, np.float32)[:n]
-                    mix[pos:pos + len(x)] += x
-                pos += n
-        peak = np.max(np.abs(mix)) + 1e-9
+            af = {"left": ["-af", "pan=mono|c0=c0"], "right": ["-af", "pan=mono|c0=c1"]}.get(ch, ["-ac", "1"])
+            frames = 0
+            for c in clips:
+                pos = int(round(frames / fps * sr))
+                frames += c["frames"]
+                lt, ln = syncmod.to_local(c["T"], sy["offset"], sy["drift"]), c["frames"] / fps
+                a, b = max(0.0, lt), min(dur, lt + ln)  # a split mic file may start or end inside the clip
+                if b - a < 0.005:
+                    continue
+                r = subprocess.run([ff, "-nostdin", "-v", "error", "-ss", f"{a:.5f}", "-t", f"{b - a:.5f}", "-i", path,
+                                    "-map", "0:a:0", *af, "-ar", str(sr), "-f", "f32le", "pipe:1"], capture_output=True)
+                if r.returncode != 0:
+                    raise media.MediaError(f"Couldn't read the sound of {os.path.basename(path)}: "
+                                           f"{r.stderr.decode('utf-8', 'replace')[-300:]}")
+                o = pos + int(round((a - lt) * sr))
+                x = np.frombuffer(r.stdout, np.float32)[:max(0, total - o)]
+                mix[o:o + len(x)] += x
+        peak = np.max(np.abs(mix)) + 1e-9 if len(mix) else 1.0
         if peak > 0.98:
             mix *= 0.98 / peak
         subprocess.run([ff, "-nostdin", "-v", "error", "-y", "-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", "pipe:0",
-                        "-c:a", "pcm_s24le", wav], input=mix[:pos if pos else total].tobytes(), check=True)
+                        "-c:a", "pcm_s24le", wav], input=mix.tobytes(), check=True)
 
 
 _enc = {}
@@ -439,8 +490,8 @@ def _has_encoder(name):
 
 
 def _slug(s):
-    s = re.sub(r"[^\w\s-]", "", s or "short", flags=re.UNICODE).strip()
-    return re.sub(r"\s+", " ", s)[:60] or "short"
+    from .project import _safe
+    return re.sub(r"[\s_]+", " ", _safe(s or "short"))[:60].strip(" .") or "short"
 
 
 def export_xml_name(job):

@@ -16,7 +16,13 @@ def emit(event, **kw):
 def _on_term(signum, frame):
     """App pressed Stop or quit: don't leave ffmpeg running on the drive."""
     from . import media
-    for p in list(media.ACTIVE):
+    kids = list(media.ACTIVE)
+    try:
+        import psutil
+        kids += psutil.Process().children(recursive=True)
+    except Exception:
+        pass
+    for p in kids:
         try:
             p.kill()
         except Exception:
@@ -61,7 +67,7 @@ def main(argv=None):
                     info = media.probe(path)
                     info["premiere_unsafe"] = media.premiere_unsafe(info)
                     out.append(info)
-                except media.MediaError as e:
+                except Exception as e:  # one bad file must not hide the others
                     out.append({"path": path, "error": str(e)})
             emit("done", files=out)
         elif a.cmd == "gemini-test":

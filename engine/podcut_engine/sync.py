@@ -85,7 +85,7 @@ def gcc_phat(ref_seg, src_seg, max_lag):
     return (i - max_lag) + frac, q
 
 
-def refine(ref, src, lag0, windows=15, win_s=20.0, search_s=0.12):
+def refine(ref, src, lag0, windows=15, win_s=20.0, search_s=1.5):
     """Measure precise lag at several points; fit lag = a + b*T. Returns dict."""
     sr = AUDIO_SR
     lo_T = max(0.0, lag0) + 1.0
@@ -98,10 +98,9 @@ def refine(ref, src, lag0, windows=15, win_s=20.0, search_s=0.12):
             r0 = int(T * sr)
             r = np.asarray(ref[r0:r0 + int(win_s * sr)], np.float32)
             s0 = int((T - lag0) * sr) - pad
-            if s0 < 0:
-                continue
+            s0 = max(0, s0)
             s = np.asarray(src[s0:s0 + len(r) + 2 * pad], np.float32)
-            if len(s) < len(r) + 2 * pad or np.sqrt(np.mean(r * r)) < 1e-4 or np.sqrt(np.mean(s * s)) < 1e-4:
+            if len(s) < len(r) or np.sqrt(np.mean(r * r)) < 1e-4 or np.sqrt(np.mean(s * s)) < 1e-4:
                 continue
             # peak k means ref[r0+n+k] ~ src[s0+n], so lag = T_ref - t_src = (r0 - s0 + k)/sr; expected k ~ -pad
             k, q = gcc_phat(r, s, int(2 * pad))
@@ -113,15 +112,21 @@ def refine(ref, src, lag0, windows=15, win_s=20.0, search_s=0.12):
         return res
     t = np.array([p[0] for p in good])
     l = np.array([p[1] for p in good])
-    med = np.median(l)
-    keep = np.abs(l - med) < 0.03  # drop windows that locked onto an echo or a different sound
+    fit = len(l) >= 4 and (t.max() - t.min()) > 120
+    if fit:  # Theil-Sen first: drift makes the lag a sloped line, so reject outliers around the line
+        i, j = np.triu_indices(len(l), 1)
+        slope = np.median((l[j] - l[i]) / (t[j] - t[i]))
+        slope = float(np.clip(slope, -3e-4, 3e-4))
+    else:
+        slope = 0.0
+    off = l - slope * t
+    keep = np.abs(off - np.median(off)) < 0.03  # drop windows that locked onto an echo or another sound
     t, l = t[keep], l[keep]
     a, b = float(np.median(l)), 0.0
     if len(l) >= 4 and (t.max() - t.min()) > 120:
         bb, aa = np.polyfit(t, l, 1)
         r = l - (aa + bb * t)
         se = np.sqrt(np.sum(r ** 2) / (len(l) - 2) / np.sum((t - t.mean()) ** 2) + 1e-30)
-        # keep the slope only when it is clearly real (t-stat) and plausible clock drift (<300 ppm)
         if abs(bb) / se > 6 and abs(bb) < 3e-4:
             a, b = float(aa), float(bb)
     resid = l - (a + b * t)
@@ -141,18 +146,30 @@ def sync_all(sources, audio, on_progress=None):
     def rank(s):
         return (s["kind"] == "camera", s.get("angle_kind") in ("wide", "two_shot"), s["duration"])
 
-    ref = max(with_audio, key=rank)
     envs = {s["id"]: envelope(audio[s["id"]]) for s in with_audio}
+    # a dead or muted track (flat envelope) must never become the clock everything else is matched to
+    ref = max([s for s in with_audio if envs[s["id"]].std() > 1.0] or with_audio, key=rank)
     out = {ref["id"]: {"offset": 0.0, "drift": 0.0, "confidence": 99.0, "method": "reference", "residual_ms": 0.0}}
-    # mics first, so everything after can fine-align to a mic (direct sound) instead of a reverberant camera
-    pending = sorted([s for s in with_audio if s["id"] != ref["id"]], key=lambda s: (s["kind"] != "mic", -s["duration"]))
+    pending = [s for s in with_audio if s["id"] != ref["id"]]
     kinds = {s["id"]: s["kind"] for s in with_audio}
-    for n, s in enumerate(pending):
-        cands = []
-        for anchor_id in list(out):
-            lag, conf = coarse(envs[anchor_id], envs[s["id"]])
-            cands.append((conf, anchor_id, lag))
-        cands.sort(reverse=True)
+    seen = {}
+
+    def matches(s):
+        for anchor_id in out:
+            if (anchor_id, s["id"]) not in seen:
+                seen[anchor_id, s["id"]] = coarse(envs[anchor_id], envs[s["id"]])
+        return sorted([(seen[a, s["id"]][1], a, seen[a, s["id"]][0]) for a in out], reverse=True)
+
+    total = len(pending)
+    while pending:
+        # best connected first (mics first among solid matches), so a file that only overlaps a later part waits for it
+        def order(s):
+            best = matches(s)[0][0]
+            return (best > 8, best > 8 and s["kind"] == "mic", s["duration"] if best > 8 else best)
+        s = max(pending, key=order)
+        pending.remove(s)
+        cands = matches(s)
+        n = total - len(pending) - 1
         best_conf = cands[0][0]
         # lav mics carry direct sound, so they are the most precise anchors for mics and cameras alike
         mics = [c for c in cands if kinds[c[1]] == "mic" and c[0] > max(8.0, best_conf * 0.5)]
@@ -166,10 +183,15 @@ def sync_all(sources, audio, on_progress=None):
         # compose anchor mapping with source-vs-anchor mapping (see module docstring)
         a = A["offset"] + a2 - b2 * A["offset"]
         b = A["drift"] + b2 - b2 * A["drift"]
+        # honest confidence: many windows agreeing to a few ms is proof; a coarse match alone never is
+        if method == "coarse":
+            conf = min(conf, 5.0)
+        elif fine["good"] >= 5 and fine["residual_ms"] is not None and fine["residual_ms"] < 5:
+            conf = max(conf, 20.0)
         out[s["id"]] = {"offset": float(a), "drift": float(b), "confidence": float(conf), "method": method,
                         "via": via, "residual_ms": fine["residual_ms"], "windows": fine["good"]}
         if on_progress:
-            on_progress((n + 1) / max(1, len(pending)))
+            on_progress((n + 1) / max(1, total))
     return ref["id"], out
 
 
